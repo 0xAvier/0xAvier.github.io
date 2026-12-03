@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entraînement aux problèmes d’échecs</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+  <h1>♞ Entraînement d’échecs</h1>
+  <button id="btnHome" hidden>← Sessions</button>
+  <span id="hdrSession" class="muted"></span>
+</header>
+
+<!-- ============ ACCUEIL ============ -->
+<main id="home" class="view">
+  <div id="notice" class="notice" hidden></div>
+
+  <section class="card">
+    <h2>Mes sessions</h2>
+    <div id="sessions"></div>
+    <div class="row">
+      <button id="btnImportSession">⤒ Importer une session</button>
+      <input type="file" id="fileSession" accept=".json,application/json" hidden>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Nouvelle session</h2>
+    <div class="row">
+      <label>Nom <input type="text" id="newName" placeholder="Ex. Révisions décembre"></label>
+      <label>Série <select id="newBook"></select></label>
+      <button id="btnCreate" class="primary">Démarrer</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Séries de problèmes</h2>
+    <div id="books"></div>
+    <details>
+      <summary>Importer une série depuis un fichier JSON (stockée dans ce navigateur)</summary>
+      <div class="row" style="margin-top:8px">
+        <label>Titre (obligatoire) <input type="text" id="impTitle" placeholder="Titre de la série"></label>
+        <input type="file" id="impFile" accept=".json,application/json">
+        <button id="btnImpBook">Importer</button>
+      </div>
+      <p class="muted">Format : une liste de problèmes, ou <code>{"title": "...", "problems": [...]}</code>. Chaque problème a au moins un <code>fen</code>.</p>
+    </details>
+  </section>
+  <p class="muted" id="storageNote"></p>
+</main>
+
+<!-- ============ SESSION ============ -->
+<main id="train" class="view" hidden>
+  <div id="boardWrap">
+    <div id="board"><div id="promo"></div></div>
+    <div class="row between" style="margin-top:10px">
+      <span id="turn" class="muted"></span>
+      <label class="switch muted"><input type="checkbox" id="swFlip"> Retourner</label>
+    </div>
+  </div>
+
+  <aside>
+    <div class="row between">
+      <label class="switch"><input type="checkbox" id="swInfo"> Afficher n°, thème, nom</label>
+      <label class="switch"><input type="checkbox" id="swAuto"> Passer au suivant si trouvé</label>
+    </div>
+    <div id="info"></div>
+    <div id="msg"></div>
+    <div class="row">
+      <button id="btnRetry" disabled>↺ Réessayer</button>
+      <button id="btnSol">💡 Solution</button>
+      <button id="btnSave">☆ Enregistrer</button>
+      <button id="btnNext" class="primary">Suivant →</button>
+    </div>
+    <div id="solBox" hidden></div>
+    <details id="rawBox" hidden><summary>Texte brut de la solution</summary><p id="rawTxt"></p></details>
+    <a class="lichess" id="lichess" target="_blank" rel="noopener">♞ Ouvrir dans Lichess ↗</a>
+
+    <div class="card inner">
+      <h3>Statistiques</h3>
+      <div id="stToday"></div>
+      <div id="stSession"></div>
+      <div class="bar" id="bar"><i class="ok"></i><i class="ko"></i></div>
+      <div id="stProgress" class="muted"></div>
+      <div id="stLists" class="muted"></div>
+    </div>
+
+    <details class="card inner" id="filterBox">
+      <summary><b>Choisir les problèmes à jouer</b> <span class="muted" id="poolCount"></span></summary>
+      <div class="row">
+        <label>Du n° <input type="number" id="fFrom" min="1" placeholder="début"></label>
+        <label>au n° <input type="number" id="fTo" min="1" placeholder="fin"></label>
+      </div>
+      <div class="row">
+        <label>Parmi <select id="fSource">
+          <option value="all">tous</option><option value="unseen">non joués</option>
+          <option value="failed">à revoir (ratés)</option><option value="saved">enregistrés ★</option></select></label>
+        <label>Ordre <select id="fOrder"><option value="seq">par numéro</option><option value="rand">aléatoire</option></select></label>
+      </div>
+      <label class="switch muted"><input type="checkbox" id="fNoSol"> Inclure les problèmes sans solution exploitable</label>
+      <div class="muted" style="margin-top:8px">Thèmes à exclure :
+        <a href="#" id="fNone">aucun</a> · <a href="#" id="fAll">tous</a></div>
+      <div id="fThemes" class="themes"></div>
+    </details>
+
+    <div class="row">
+      <label class="muted">Aller au n° <input type="number" id="goNum" min="1"></label>
+      <button id="btnGo">OK</button>
+      <button id="btnPrev">← Précédent</button>
+    </div>
+  </aside>
+</main>
+
+<div id="toast" hidden></div>
+<script src="js/engine.js"></script>
+<script src="js/db.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
