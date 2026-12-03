@@ -1,0 +1,6 @@
+numpy
+opencv-python
+scikit-learn
+joblib
+pytesseract
+# + paquets système : poppler-utils (pdftoppm, pdftotext) et tesseract-ocr

@@ -1,0 +1,47 @@
+{
+ "536": {
+  "fen": "6k1/5pp1/1Q3b1p/3q1N2/8/6PP/5P1K/8"
+ },
+ "539": {
+  "fen": "r1b1kq1r/1pp3pp/1pn2p2/4p1B1/2B5/3Q4/P4PPP/3RR1K1"
+ },
+ "540": {
+  "fen": "2r1k3/2prbp1p/4Np1Q/p7/2P5/qP5P/P5P1/2R1R2K"
+ },
+ "542": {
+  "fen": "2r3kr/ppp2n1p/7B/5q1N/1bp5/2Pp4/PP2RPPP/R2Q2K1"
+ },
+ "543": {
+  "fen": "4r1k1/pp1q1p1p/2p5/3p4/5Q2/1P3PP1/P1P3KP/4R3"
+ },
+ "781": {
+  "fen": "3rr1k1/Qpb2p2/2p1pQp1/p7/P1BnP3/6P1/1P2NP1P/2RR2K1"
+ },
+ "782": {
+  "fen": "8/p1k2p2/1p1R4/3PB1P1/6K1/7r/5p2/8"
+ },
+ "783": {
+  "fen": "1r3r1k/p1p4p/3q2pb/3Ppb2/2Q2n2/P1N1BN2/1P4PP/2KR1R2"
+ },
+ "38": {
+  "name": "The ♖ and ♘ gang up on the king"
+ },
+ "355": {
+  "name": "Two ♗'s will mate a lone king"
+ },
+ "537": {
+  "name": "Gain some time and gain the ♕"
+ },
+ "590": {
+  "name": "When there is no knight on f6…"
+ },
+ "2": {
+  "name": "♗ and ♖ make a winning team"
+ },
+ "3": {
+  "name": "♘ and ♖ in partnership"
+ },
+ "906": {
+  "name": "3 long moves"
+ }
+}

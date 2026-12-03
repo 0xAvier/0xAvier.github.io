@@ -1,0 +1,45 @@
+# Parser « 1001 Chess Exercises for Beginners »
+
+## Tout le livre (diagrammes + solutions) en une commande
+```bash
+python parse_book.py LIVRE.pdf -o all_problems.json          # pages 6-105 + solutions 106-124
+python parse_book.py LIVRE.pdf -o test.json --pages 10-11    # test rapide
+```
+Champs ajoutés par `solutions.py` : `solution_raw`, `solution_san` (ex. `1.Re8+ Qxe8 2.Qxf6#`),
+`solution_plies`, `solution_status` (`ok`, `ambiguous`, `partial`, `unparsed`, `missing_piece`).
+Les figurines du PDF sont illisibles ; la pièce jouée est retrouvée avec un petit moteur d'échecs
+appliqué au FEN. Le trait du FEN est corrigé d'après la solution (« 1... » = aux noirs).
+
+## Contenu du dossier
+- `parse_book.py` : tout le livre (diagrammes + solutions) -> JSON
+- `parse_page.py` : une page ou une plage de pages (diagrammes, FEN, titre, thème)
+- `solutions.py` : extraction et résolution des solutions (moteur d'échecs intégré)
+- `piece_model.joblib` : classifieur de cases entraîné sur ce livre
+- `overrides.json` : corrections manuelles (FEN et titres à figurines)
+- `all_problems.json` : résultat déjà produit pour les 1001 problèmes
+- `requirements.txt` : dépendances
+
+Thème d'un problème : en-tête de la page ; sinon (page d'ouverture de chapitre avec texte d'introduction)
+en-tête de la page suivante ; sinon thème de la page précédente.
+
+## Une seule page
+
+```bash
+pip install numpy opencv-python scikit-learn joblib pytesseract
+# + poppler-utils (pdftoppm, pdftotext) et tesseract-ocr installés sur le système
+
+python parse_page.py LIVRE.pdf 10                 # une page PDF -> JSON sur stdout
+python parse_page.py LIVRE.pdf 6-105 -o out.json  # plage de pages (problèmes : pages PDF 6 à 105)
+python parse_page.py LIVRE.pdf 10 --debug dbg/    # + crops de chaque problème
+```
+
+Champs : `pdf_page`, `book_page` (n° imprimé), `number`, `fen`, `name`, `theme`,
+`fen_valid`, `fen_min_confidence`, `fen_source` (`ocr` ou `manual`), `number_source`.
+
+Notes
+- Le FEN contient le placement lu sur l'image. Le trait vient du thème (« Mixed motifs: Black » ou
+  « Black to move » dans le titre => `b`, sinon `w`). Roques et prise en passant ne sont pas
+  déductibles d'un diagramme : `- -`.
+- `piece_model.joblib` : classifieur de cases entraîné sur ce livre (ne marche pas pour d'autres polices).
+- `overrides.json` : 8 FEN et quelques titres à figurines (♖♘♗♕) saisis à la main ; pris en compte automatiquement.
+- Pour relire en priorité : les `fen_min_confidence` les plus bas.
