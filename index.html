@@ -31,8 +31,10 @@
     <div class="row">
       <label>Nom <input type="text" id="newName" placeholder="Ex. Révisions décembre"></label>
       <label>Série <select id="newBook"></select></label>
-      <button id="btnCreate" class="primary">Démarrer</button>
     </div>
+    <details open><summary><b>Paramètres de la session</b> <span class="muted">(modifiables ensuite)</span></summary>
+      <div id="newForm" class="form"></div></details>
+    <div class="row"><button id="btnCreate" class="primary">Démarrer la session</button></div>
   </section>
 
   <section class="card">
@@ -87,22 +89,14 @@
       <div id="stLists" class="muted"></div>
     </div>
 
+    <div class="row">
+      <button id="btnReview">📋 Ratés / enregistrés</button>
+    </div>
+
     <details class="card inner" id="filterBox">
-      <summary><b>Choisir les problèmes à jouer</b> <span class="muted" id="poolCount"></span></summary>
-      <div class="row">
-        <label>Du n° <input type="number" id="fFrom" min="1" placeholder="début"></label>
-        <label>au n° <input type="number" id="fTo" min="1" placeholder="fin"></label>
-      </div>
-      <div class="row">
-        <label>Parmi <select id="fSource">
-          <option value="all">tous</option><option value="unseen">non joués</option>
-          <option value="failed">à revoir (ratés)</option><option value="saved">enregistrés ★</option></select></label>
-        <label>Ordre <select id="fOrder"><option value="seq">par numéro</option><option value="rand">aléatoire</option></select></label>
-      </div>
-      <label class="switch muted"><input type="checkbox" id="fNoSol"> Inclure les problèmes sans solution exploitable</label>
-      <div class="muted" style="margin-top:8px">Thèmes à exclure :
-        <a href="#" id="fNone">aucun</a> · <a href="#" id="fAll">tous</a></div>
-      <div id="fThemes" class="themes"></div>
+      <summary><b>Réglages et sélection des problèmes</b> <span class="muted" id="poolCount"></span></summary>
+      <label class="block">Nom de la session <input type="text" id="setName"></label>
+      <div id="setForm" class="form"></div>
     </details>
 
     <div class="row">
@@ -113,6 +107,19 @@
   </aside>
 </main>
 
+<div id="review" class="modal" hidden>
+  <div class="modal-box">
+    <div class="row between"><h2 style="margin:0">Problèmes à revoir</h2><button id="btnReviewClose">✕ Fermer</button></div>
+    <div class="row" id="revTabs">
+      <button data-tab="failed" class="primary">Ratés</button>
+      <button data-tab="saved">Enregistrés ★</button>
+      <button data-tab="both">Ratés + enregistrés</button>
+      <button data-tab="seen">Tous les problèmes vus</button>
+    </div>
+    <div id="revList"></div>
+    <div class="row"><button id="btnReplayList" class="primary">▶ Rejouer cette liste</button><span class="muted" id="revNote"></span></div>
+  </div>
+</div>
 <div id="toast" hidden></div>
 <script src="js/engine.js"></script>
 <script src="js/db.js"></script>

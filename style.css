@@ -72,3 +72,12 @@ a.lichess,a{color:var(--accent);text-decoration:none;font-weight:600} a:hover{te
 .bar i{display:block;height:100%}
 .themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:2px 10px;margin-top:6px;max-height:210px;overflow:auto}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:8px;z-index:30}
+
+label.block{display:flex;flex-direction:column;align-items:flex-start;gap:3px;margin:6px 0}
+label.block input[type=text]{width:100%}
+.form{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding:4vh 12px;z-index:25;overflow:auto}
+.modal-box{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px;width:min(760px,100%)}
+#revList{margin:8px 0;max-height:58vh;overflow:auto}
+#revList .item .t b{font-weight:600} .try{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}
+.try .ko{color:var(--bad)} .try .okm{color:var(--ok)}
