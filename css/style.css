@@ -103,3 +103,5 @@ label.block input[type=text]{width:100%}
 #varNote .vt{font-size:calc(var(--bw) / 8 * .30);font-weight:700;letter-spacing:.02em;text-transform:uppercase;opacity:.85}
 #varNote .vm{font-size:calc(var(--bw) / 8 * .52);font-weight:800;line-height:1.15;background:#2f6fdb;border-radius:12px;padding:.35em .7em;box-shadow:0 4px 18px rgba(0,0,0,.45)}
 #varNote .vs{font-size:calc(var(--bw) / 8 * .26);opacity:.9}
+
+details.incl{margin-top:4px} details.incl>summary{cursor:pointer}

@@ -95,20 +95,22 @@ function themeCounts(book) {
 /* ================= formulaire « problèmes inclus » (création + session) ================= */
 function formHTML(p) {
   return `
-  <div class="row"><b class="count" id="${p}Count"></b></div>
-  <div class="muted">Thèmes inclus :
-    <a href="#" data-p="${p}" data-act="all">tout cocher</a> · <a href="#" data-p="${p}" data-act="none">tout décocher</a></div>
-  <div class="themes" id="${p}Themes"></div>
-  <div class="row"><label>Du n° <input type="number" id="${p}From" min="1" placeholder="début"></label>
-    <label>au n° <input type="number" id="${p}To" min="1" placeholder="fin"></label></div>
-  <label class="block">Retirer des numéros ou plages
-    <input type="text" id="${p}ExclNums" placeholder="ex. 12, 40-55, 600"></label>
-  <label class="switch"><input type="checkbox" id="${p}NoSol"> Inclure les problèmes sans solution exploitable</label>
-  <div class="row">
-    <label>Ordre <select id="${p}Order"><option value="seq">séquentiel (par numéro)</option><option value="rand">aléatoire</option></select></label>
-  </div>
   <label class="switch"><input type="checkbox" id="${p}HideInfo"> Masquer n°, thème et nom par défaut</label>
-  <label class="switch"><input type="checkbox" id="${p}Targets"> Afficher les cases possibles quand on sélectionne une pièce</label>`;
+  <label class="switch"><input type="checkbox" id="${p}Targets"> Afficher les cases possibles quand on sélectionne une pièce</label>
+  <div class="row">
+    <label>Ordre du run principal <select id="${p}Order"><option value="seq">séquentiel (par numéro)</option><option value="rand">aléatoire</option></select></label>
+  </div>
+  <details class="card inner incl">
+    <summary><b>Problèmes inclus</b> <span class="count" id="${p}Count"></span>${p === "n" ? ' <span class="muted">(par défaut : tous)</span>' : ""}</summary>
+    <div class="muted" style="margin-top:8px">Thèmes inclus :
+      <a href="#" data-p="${p}" data-act="all">tout cocher</a> · <a href="#" data-p="${p}" data-act="none">tout décocher</a></div>
+    <div class="themes" id="${p}Themes"></div>
+    <div class="row"><label>Du n° <input type="number" id="${p}From" min="1" placeholder="début"></label>
+      <label>au n° <input type="number" id="${p}To" min="1" placeholder="fin"></label></div>
+    <label class="block">Retirer des numéros ou plages
+      <input type="text" id="${p}ExclNums" placeholder="ex. 12, 40-55, 600"></label>
+    <label class="switch"><input type="checkbox" id="${p}NoSol"> Inclure les problèmes sans solution exploitable</label>
+  </details>`;
 }
 function fillForm(p, cfg, book) {
   const counts = themeCounts(book);
@@ -133,7 +135,7 @@ function readForm(p, silent) {
 }
 function updCount(p, book) {
   const cfg = readForm(p, true);
-  $(p + "Count").textContent = cfg && book ? `${includedProblems(book, cfg).length} problème(s) inclus (sur ${book.problems.length})` : "—";
+  $(p + "Count").textContent = cfg && book ? `— ${includedProblems(book, cfg).length} sur ${book.problems.length}` : "—";
 }
 document.addEventListener("click", e => {
   const a = e.target.closest("a[data-p]"); if (!a) return;
