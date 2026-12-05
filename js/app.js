@@ -83,7 +83,7 @@ async function getBook(id) {
   bookCache[id] = book;
   return book;
 }
-const allBooks = () => [...manifest.map(b => ({ ...b, local: false })), ...localBooks.map(b => ({ id: b.id, title: b.title, local: true }))];
+const allBooks = () => [...manifest.map(b => ({ ...b, local: false })), ...localBooks.map(b => ({ id: b.id, title: b.title, local: true, added: b.added }))];
 function themeCounts(book) {
   const m = new Map();
   for (const p of book.problems) if (p.theme) m.set(p.theme, (m.get(p.theme) || 0) + 1);
@@ -193,7 +193,7 @@ async function renderHome() {
   $("newBook").innerHTML = opts.map(b => `<option value="${esc(b.id)}">${esc(b.title)}${b.local ? " (importée)" : ""}</option>`).join("");
   if (opts.some(b => b.id === prev)) $("newBook").value = prev;
   $("btnCreate").disabled = !opts.length;
-  $("books").innerHTML = opts.length ? opts.map(b => `<div class="item"><div class="t"><b>${esc(b.title)}</b><span class="muted">${b.local ? "Importée dans ce navigateur" : "Publiée sur le site"}</span></div>
+  $("books").innerHTML = opts.length ? opts.map(b => `<div class="item"><div class="t"><b>${esc(b.title)}</b><span class="muted">${b.local ? "Importée dans ce navigateur" + (b.added ? " · ajoutée le " + new Date(b.added).toLocaleDateString("fr-FR", { dateStyle: "long" }) : "") : "Publiée sur le site"}</span></div>
       ${b.local ? `<button class="danger" data-book="${esc(b.id)}">Retirer</button>` : ""}</div>`).join("")
     : '<p class="muted">Aucune série disponible. Ajoute-en une sur le site (dossier <code>books/</code>) ou importe un JSON.</p>';
   $("storageNote").textContent = DB.fallback
