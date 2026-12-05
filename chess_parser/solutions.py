@@ -174,7 +174,7 @@ def analyse(tx):
                 glyph=pre_core, chk="+" in post or "+" in pre, mate="#" in post,
                 promo=bool(re.sub(r"[+#!?]", "", post)) )
 
-def candidates(b, white, a, glyphmap=None):
+def _candidates_exact(b, white, a, glyphmap=None):
     ms = [m for m in legal(b, white) if m[1] == a["sq"]]
     def piece(m): return b[m[0]].upper()
     c = []
@@ -194,6 +194,18 @@ def candidates(b, white, a, glyphmap=None):
         if a["mate"] or a["chk"]: pass
         c = keep
     return c
+
+def candidates(b, white, a, glyphmap=None):
+    c = _candidates_exact(b, white, a, glyphmap)
+    if c or not (a["pawn_file"] and a["cap"]): return c
+    # prise de pion dont la rangée est mal lue par l'OCR (ex. « gxf6 » pour « gxf4 ») : si une seule prise de pion
+    # légale va de cette colonne vers cette colonne, on la retient.
+    tf = a["sq"] % 8
+    alt = [m for m in legal(b, white) if b[m[0]].upper() == "P" and FILES[m[0] % 8] == a["pawn_file"]
+           and m[1] % 8 == tf and b[m[1]] != "."]
+    if a["mate"]: alt = [m for m in alt if is_mate(apply(b, m), not white) and gives_check(b, m, white)]
+    elif a["chk"]: alt = [m for m in alt if gives_check(b, m, white)]
+    return alt if len(alt) == 1 else []
 
 def fallback(b, white, tx):
     """Case d'arrivée illisible (lettre de colonne perdue) : on s'appuie sur la rangée et le mat/échec."""
@@ -306,27 +318,88 @@ def resolve(fen, text, glyphmap=None):
     b, white = _replay(b0, white0, plies)[-1]
     return plies, any(not p[3] for p in plies), stop, b, white
 
+def _marker_abs(mk):
+    """Numéro de demi-coup absolu d'un marqueur : '3.' -> 4, '3...' -> 5 ; None si le numéro est illisible."""
+    return 2 * (int(mk[0]) - 1) + (1 if mk[1] == "..." else 0) if mk[0] else None
+
+def _split_segments(toks):
+    """Découpe aux marqueurs qui reviennent en arrière : « 1.Td6 1...Cxd6 2.Fe3#, or 1...gxf6 2.Tc6# »
+    -> une variante « or 1...gxf6 » qui remplace le coup 1. Renvoie [(k_relatif, jetons)]."""
+    segs, cur, seg_k, a0, cursor, adj = [], [], 0, None, None, False
+    for mk, tx in toks:
+        if tx.startswith("\0"): cur.append((mk, tx)); continue
+        has_sq = bool(SQ.search(tx))
+        if mk is not None:
+            a = _marker_abs(mk)
+            if a is not None:
+                if a0 is None: a0 = a
+                k = a - a0
+                if cursor is not None and k < cursor and cur:           # retour en arrière = variante
+                    segs.append((seg_k, cur)); cur = []; seg_k = k
+                cursor = k + (1 if has_sq else 0)
+            adj = has_sq
+        elif has_sq and adj and cursor is not None: cursor += 1         # coup noir sans marqueur
+        elif has_sq: adj = False                                        # case citée dans un commentaire
+        elif not re.fullmatch(r"[\W_]*", tx): adj = False              # mot du commentaire
+        cur.append((mk, tx))
+    segs.append((seg_k, cur))
+    return segs
+
+def _attach_groups(line, groups, glyphmap, depth):
+    """Variantes entre crochets d'une ligne : elles remplacent le dernier coup lu avant le crochet."""
+    toks = line["toks"]
+    for gi, (content, opener) in enumerate(groups):
+        pos = next((j for j, (_, tx) in enumerate(toks) if tx == f"\0V{gi}"), None)
+        if pos is None: continue
+        ks = [k for k, p in enumerate(line["plies"]) if p[4] < pos]
+        if not ks: continue
+        for piece in content.split(";"):                 # plusieurs variantes dans un même crochet
+            k = ks[-1]; sd = side_from_text(piece)
+            if sd and (line["states"][k][1] != (sd == "w")):
+                if k >= 1 and line["states"][k - 1][1] == (sd == "w"): k -= 1
+                else: continue
+            alt = line_with_variations(line["states"][k][0], line["states"][k][1], piece, glyphmap, opener == "[", depth + 1)
+            if alt[0]: line["alts"].append((k, alt))
+
+def _as_tuple(L):
+    return (L["plies"], [(rel, _as_tuple(l) if isinstance(l, dict) else l) for rel, l in L["alts"]], L["stop"])
+
 def line_with_variations(b0, white0, text, glyphmap, first_free=False, depth=0):
-    """Ligne + variantes entre crochets : (plies, [(k, (plies, alts, stop))], stop).
-    Une variante remplace le coup k (elle part de la position AVANT ce coup)."""
+    """Ligne + variantes : (plies, [(k, (plies, alts, stop))], stop). Une variante remplace le coup k
+    (elle part de la position AVANT ce coup). Variantes = [crochets] ou « , or 1...gxf6 ... » (marqueur qui recule)."""
     toks, groups = _build_tokens(text)
-    plies, stop = _run(b0, white0, toks, glyphmap, first_free)
-    alts = []
+    full_plies, full_stop = _run(b0, white0, toks, glyphmap, first_free)
+    segs = _split_segments(toks)
+    main = None
+    if len(segs) > 1:
+        p0, s0 = _run(b0, white0, segs[0][1], glyphmap, first_free)
+        # on ne retient le découpage que s'il donne une ligne principale au moins aussi bonne que la lecture continue
+        if (s0 is None, len(p0)) >= (full_stop is None, len(full_plies)) and p0:
+            main = {"start": segs[0][0], "plies": p0, "toks": segs[0][1], "stop": s0, "alts": []}
+            main["states"] = _replay(b0, white0, p0)
+            lines = [main]
+            for k, stoks in segs[1:]:
+                parent = rel = None
+                for L in reversed(lines):
+                    if L["start"] <= k < L["start"] + len(L["plies"]):
+                        parent = L["parent"] if (L is not main and L["start"] == k) else L     # frère d'une variante
+                        rel = k - parent["start"]; break
+                if parent is None: continue
+                first = next(((m, t) for m, t in stoks if m is not None), None)
+                if first is None: continue
+                st_b, st_w = parent["states"][rel]
+                if (first[0][1] != "...") != st_w: continue                                    # le camp ne correspond pas
+                pl, stp = _run(st_b, st_w, stoks, glyphmap, False)
+                if not pl: continue
+                line = {"start": k, "plies": pl, "toks": stoks, "stop": stp, "alts": [], "parent": parent}
+                line["states"] = _replay(st_b, st_w, pl)
+                parent["alts"].append((rel, line)); lines.append(line)
+    if main is None:
+        main = {"start": 0, "plies": full_plies, "toks": toks, "stop": full_stop, "alts": []}
+        main["states"] = _replay(b0, white0, full_plies); lines = [main]
     if depth < 3 and groups:
-        states = _replay(b0, white0, plies)
-        for gi, (content, opener) in enumerate(groups):
-            pos = next(j for j, (_, tx) in enumerate(toks) if tx == f"\0V{gi}") if any(tx == f"\0V{gi}" for _, tx in toks) else None
-            if pos is None: continue
-            ks = [k for k, p in enumerate(plies) if p[4] < pos]
-            if not ks: continue
-            for piece in content.split(";"):             # plusieurs variantes dans un même crochet
-                k = ks[-1]; sd = side_from_text(piece)
-                if sd and (states[k][1] != (sd == "w")):
-                    if k >= 1 and states[k - 1][1] == (sd == "w"): k -= 1
-                    else: continue
-                alt = line_with_variations(states[k][0], states[k][1], piece, glyphmap, opener == "[", depth + 1)
-                if alt[0]: alts.append((k, alt))
-    return plies, alts, stop
+        for L in list(lines): _attach_groups(L, groups, glyphmap, depth)
+    return _as_tuple(main)
 
 def build_tree(plies, alts):
     """Arbre {san, next:[...]} : ligne principale d'abord, puis les variantes (ordre du livre)."""

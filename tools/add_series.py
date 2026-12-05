@@ -22,7 +22,8 @@ fname = slug + ".json"
 shutil.copyfile(src, os.path.join(root, fname))
 idx_path = os.path.join(root, "index.json")
 idx = json.load(open(idx_path, encoding="utf-8")) if os.path.exists(idx_path) else []
+replaced = any(b["id"] == slug for b in idx)
 idx = [b for b in idx if b["id"] != slug]
 idx.append({"id": slug, "title": title, "file": fname})
 json.dump(idx, open(idx_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-print(f"{len(probs)} problèmes ajoutés : books/{fname} ('{title}')")
+print(f"{len(probs)} problèmes {'(série existante REMPLACÉE)' if replaced else 'ajoutés'} : books/{fname} ('{title}')")

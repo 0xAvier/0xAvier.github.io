@@ -23,7 +23,7 @@ let revTab = "failed";
 
 /* Réglages d'une session. Les problèmes « inclus » = séries filtrées par plage, exclusions et thèmes cochés. */
 const DEFAULT_CFG = () => ({ from: null, to: null, exclNums: [], exclText: "", exclude: [],
-                             order: "seq", includeNoSol: false, hideInfo: true, showTargets: true });
+                             order: "seq", includeNoSol: false, hideInfo: true, showTargets: true, playVariations: false });
 const MAIN = () => ({ id: "main", name: "Run principal", kind: "main", state: {}, log: [], last: null, created: Date.now() });
 
 /* ================= utilitaires ================= */
@@ -85,7 +85,7 @@ async function getBook(id) {
   bookCache[id] = book;
   return book;
 }
-const allBooks = () => [...manifest.map(b => ({ ...b, local: false })), ...localBooks.map(b => ({ id: b.id, title: b.title, local: true, added: b.added }))];
+const allBooks = () => [...manifest.map(b => ({ ...b, local: false })), ...localBooks.map(b => ({ id: b.id, title: b.title, local: true, added: b.added, updated: b.updated }))];
 function themeCounts(book) {
   const m = new Map();
   for (const p of book.problems) if (p.theme) m.set(p.theme, (m.get(p.theme) || 0) + 1);
@@ -97,6 +97,7 @@ function formHTML(p) {
   return `
   <label class="switch"><input type="checkbox" id="${p}HideInfo"> Masquer n°, thème et nom par défaut</label>
   <label class="switch"><input type="checkbox" id="${p}Targets"> Afficher les cases possibles quand on sélectionne une pièce</label>
+  <label class="switch"><input type="checkbox" id="${p}Var"> Jouer toutes les variantes (embranchements)</label>
   <div class="row">
     <label>Ordre du run principal <select id="${p}Order"><option value="seq">séquentiel (par numéro)</option><option value="rand">aléatoire</option></select></label>
   </div>
@@ -116,7 +117,7 @@ function fillForm(p, cfg, book) {
   const counts = themeCounts(book);
   $(p + "From").value = cfg.from ?? ""; $(p + "To").value = cfg.to ?? "";
   $(p + "ExclNums").value = cfg.exclText || ""; $(p + "Order").value = cfg.order;
-  $(p + "HideInfo").checked = !!cfg.hideInfo; $(p + "Targets").checked = !!cfg.showTargets; $(p + "NoSol").checked = !!cfg.includeNoSol;
+  $(p + "HideInfo").checked = !!cfg.hideInfo; $(p + "Targets").checked = !!cfg.showTargets; $(p + "Var").checked = !!cfg.playVariations; $(p + "NoSol").checked = !!cfg.includeNoSol;
   $(p + "Themes").innerHTML = [...counts].map(([t, n]) =>
     `<label class="muted"><input type="checkbox" value="${esc(t)}" ${cfg.exclude.includes(t) ? "" : "checked"}> ${esc(t)} (${n})
      <a href="#" class="only" data-p="${p}" data-only="${esc(t)}">seul</a></label>`).join("");
@@ -130,7 +131,7 @@ function readForm(p, silent) {
     from: num($(p + "From").value), to: num($(p + "To").value), exclNums: rg.ranges, exclText: $(p + "ExclNums").value.trim(),
     exclude: [...$(p + "Themes").querySelectorAll("input:not(:checked)")].map(i => i.value),
     order: $(p + "Order").value, includeNoSol: $(p + "NoSol").checked,
-    hideInfo: $(p + "HideInfo").checked, showTargets: $(p + "Targets").checked
+    hideInfo: $(p + "HideInfo").checked, showTargets: $(p + "Targets").checked, playVariations: $(p + "Var").checked
   };
 }
 function updCount(p, book) {
@@ -200,8 +201,8 @@ async function renderHome() {
   $("books").innerHTML = opts.length ? opts.map(b => {
     const used = sessions.filter(s => s.bookId === b.id);
     const usedTxt = used.length ? ` · utilisée par ${used.length} session(s)` : "";
-    return `<div class="item"><div class="t"><b>${esc(b.title)}</b><span class="muted">${b.local ? "Importée dans ce navigateur" + (b.added ? " · ajoutée le " + new Date(b.added).toLocaleDateString("fr-FR", { dateStyle: "long" }) : "") : "Publiée sur le site"}${usedTxt}</span></div>
-      ${b.local ? `<button class="danger" data-book="${esc(b.id)}" ${used.length ? 'disabled title="Impossible de retirer cette série : elle est utilisée par une session. Supprime d\'abord la session."' : ""}>Retirer</button>` : ""}</div>`;
+    return `<div class="item"><div class="t"><b>${esc(b.title)}</b><span class="muted">${b.local ? "Importée dans ce navigateur" + (b.added ? " · ajoutée le " + new Date(b.added).toLocaleDateString("fr-FR", { dateStyle: "long" }) : "") + (b.updated ? " · mise à jour le " + new Date(b.updated).toLocaleDateString("fr-FR", { dateStyle: "long" }) : "") : "Publiée sur le site"}${usedTxt}</span></div>
+      ${b.local ? `<div class="row"><button data-upd="${esc(b.id)}" title="Remplacer cette série par une version plus complète (fichier JSON)">⟳ Mettre à jour</button><button class="danger" data-book="${esc(b.id)}" ${used.length ? 'disabled title="Impossible de retirer cette série : elle est utilisée par une session. Supprime d\'abord la session."' : ""}>Retirer</button></div>` : ""}</div>`;
   }).join("")
     : '<p class="muted">Aucune série disponible. Ajoute-en une sur le site (dossier <code>books/</code>) ou importe un JSON.</p>';
   $("storageNote").textContent = DB.fallback
@@ -220,7 +221,37 @@ $("sessions").addEventListener("click", async e => {
     await DB.del("sessions", id); sessions = sessions.filter(x => x.id !== id); renderHome(); toast("Session supprimée");
   }
 });
+/* ---------- mise à jour d'une série importée par un fichier plus complet ---------- */
+let pendingUpd = null;
+function diffBooks(oldList, newList) {
+  const o = new Map(oldList.map(p => [p.number, JSON.stringify(p)])), n = new Map(newList.map(p => [p.number, JSON.stringify(p)]));
+  let added = 0, changed = 0, removed = 0;
+  for (const [k, v] of n) { if (!o.has(k)) added++; else if (o.get(k) !== v) changed++; }
+  for (const k of o.keys()) if (!n.has(k)) removed++;
+  return { added, changed, removed };
+}
+$("updBookFile").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; const id = pendingUpd; pendingUpd = null;
+  const rec = localBooks.find(b => b.id === id); if (!f || !rec) return;
+  try {
+    const raw = JSON.parse(await f.text()), fresh = normalize(raw), old = normalize(rec.data);
+    if (!fresh.length) throw new Error("Aucun problème valide (champ « fen ») dans ce fichier.");
+    const d = diffBooks(old, fresh);
+    if (!d.added && !d.changed && !d.removed) return toast("Ce fichier est identique à la série actuelle : rien à mettre à jour.");
+    const used = sessions.filter(s => s.bookId === id).length;
+    const msg = `Remplacer la série « ${rec.title} » par ce fichier ?\n\n` +
+      `Avant : ${old.length} problèmes · Après : ${fresh.length}\n+ ${d.added} ajouté(s) · ~ ${d.changed} modifié(s) · − ${d.removed} retiré(s)\n\n` +
+      (fresh.length < old.length ? "⚠ Cette version contient MOINS de problèmes que l'actuelle.\n\n" : "") +
+      (used ? `${used} session(s) utilisent cette série : leur progression est conservée (clé = numéro du problème ; les problèmes retirés ne sont plus proposés).` : "");
+    if (!confirm(msg)) return;
+    rec.data = Array.isArray(raw) ? raw : (raw.problems || Object.values(raw)); rec.updated = Date.now();
+    await DB.put("books", rec); delete bookCache[id]; renderHome();
+    toast(`Série « ${rec.title} » mise à jour : +${d.added} · ~${d.changed} · −${d.removed}`);
+  } catch (err) { toast(err.message); }
+};
 $("books").addEventListener("click", async e => {
+  const up = e.target.closest("button[data-upd]");
+  if (up) { pendingUpd = up.dataset.upd; $("updBookFile").click(); return; }
   const btn = e.target.closest("button[data-book]"); if (!btn) return;
   const id = btn.dataset.book, b = localBooks.find(x => x.id === id);
   const used = sessions.filter(s => s.bookId === id);
@@ -280,6 +311,7 @@ function migrate(s) {   // anciennes versions -> v3 (cfg + runs)
     s.runs = [{ ...MAIN(), state: s.state || {}, log: s.log || [], last: s.last ?? null, created: s.created }];
     delete s.state; delete s.log; delete s.last;
   }
+  if (s.playVariations != null) { s.cfg.playVariations = !!s.playVariations; delete s.playVariations; }   // ancien emplacement
   if (!s.saved) s.saved = [];
   if (!s.cur || !s.runs.some(r => r.id === s.cur)) s.cur = "main";
 }
@@ -319,7 +351,7 @@ async function openSession(id) {
   S = s; hist = []; resetCaches(); st = null;
   $("home").hidden = true; $("train").hidden = false; $("btnHome").hidden = false;
   $("hdrSession").textContent = `${S.name} · ${B.title}`;
-  $("swAuto").checked = !!S.autoNext; $("swVar").checked = !!S.playVariations; $("setName").value = S.name;
+  $("swAuto").checked = !!S.autoNext; $("swVar").checked = !!S.cfg.playVariations; $("setName").value = S.name;
   fillForm("s", S.cfg, B); renderRuns(); refreshStats();
   startRun();
 }
@@ -417,7 +449,9 @@ function nextIn(pool, afterNumber, inclusive) {
 /* ---------- réglages ---------- */
 async function settingsChanged() {
   const cfg = readForm("s"); if (!cfg) return;
-  S.cfg = cfg; resetCaches(); renderRuns(); refreshStats(); if (st) render(); await saveSession();
+  const varChanged = cfg.playVariations !== !!S.cfg.playVariations;
+  S.cfg = cfg; $("swVar").checked = !!cfg.playVariations;
+  if (varChanged) varSettingChanged(cfg.playVariations); resetCaches(); renderRuns(); refreshStats(); if (st) render(); await saveSession();
 }
 $("setForm").innerHTML = formHTML("s");
 $("newForm").innerHTML = formHTML("n");
@@ -495,7 +529,7 @@ function openProblem(x, fromHistory) {
     for (const s of x.plies) { const m = moveFromSan(b, w, s); if (!m) break; book.push(m); b = applyMove(b, m); w = !w; } }
   const mode = (n && x.status !== "missing_piece") ? "mate" : (book.length ? "book" : "free");
   const rootKids = x.tree ? buildNodes(board, white, x.tree) : [];
-  const useTree = !!S.playVariations && mode !== "free" && hasBranch(rootKids);
+  const useTree = !!S.cfg.playVariations && mode !== "free" && hasBranch(rootKids);
   st = { x, board, mover: white, n, mode, book, idx: 0, cursor: board.slice(), turn: white, sel: null, last: null, mark: null,
          cur: { kids: rootKids }, pending: [], useTree, varWait: null,
          state: "play", history: [{ b: board.slice(), w: white, idx: 0 }], busy: false, recorded: false, owns: false, tries: [] };
@@ -744,11 +778,12 @@ $("btnGo").onclick = () => {
 $("goNum").onkeydown = e => { if (e.key === "Enter") $("btnGo").click(); };
 $("swInfo").onchange = () => { if (st) updateInfo(); };       // ne concerne que le problème affiché
 $("swAuto").onchange = async () => { if (!S) return; S.autoNext = $("swAuto").checked; await saveSession(); };
-$("swVar").onchange = async () => {
-  if (!S) return; S.playVariations = $("swVar").checked; await saveSession();
-  if (st && st.state === "play" && !st.tries.length && st.idx === 0) { openProblem(st.x, true); }
-  else toast(S.playVariations ? "Variantes activées dès le prochain problème." : "Variantes désactivées dès le prochain problème.");
-};
+function varSettingChanged(on) {   // case de la partie et case des réglages restent synchronisées
+  S.cfg.playVariations = on; $("swVar").checked = on; $("sVar").checked = on;
+  if (st && st.state === "play" && !st.tries.length && st.idx === 0) openProblem(st.x, true);
+  else toast(on ? "Variantes activées dès le prochain problème." : "Variantes désactivées dès le prochain problème.");
+}
+$("swVar").onchange = async () => { if (!S) return; varSettingChanged($("swVar").checked); await saveSession(); };
 $("swFlip").onchange = () => st && render();
 document.addEventListener("keydown", e => {
   if (!S || $("train").hidden || !$("review").hidden || !$("runDlg").hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
