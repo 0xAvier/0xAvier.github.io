@@ -30,10 +30,10 @@
     <h2>Nouvelle session</h2>
     <div class="row">
       <label>Nom <input type="text" id="newName" placeholder="Ex. Révisions décembre"></label>
-      <label>Série <select id="newBook"></select></label>
+      <label>Source des problèmes <select id="newBook"></select></label>
     </div>
-    <details open><summary><b>Paramètres de la session</b> <span class="muted">(modifiables ensuite)</span></summary>
-      <div id="newForm" class="form"></div></details>
+    <h3 style="margin:10px 0 0">Problèmes à inclure <span class="muted">(par défaut : tous)</span></h3>
+    <div id="newForm" class="form"></div>
     <div class="row"><button id="btnCreate" class="primary">Démarrer la session</button></div>
   </section>
 
@@ -64,9 +64,19 @@
   </div>
 
   <aside>
+    <div class="runbar">
+      <div class="row">
+        <label class="muted">Run <select id="runSel"></select></label>
+        <button id="btnRunNew" title="Nouveau sous-run">＋ Sous-run</button>
+        <button id="btnRunRename" title="Renommer le sous-run">✎</button>
+        <button id="btnRunDel" class="danger" title="Supprimer le sous-run">🗑</button>
+      </div>
+      <div class="muted" id="incCount"></div>
+    </div>
+
     <div class="row between">
       <label class="switch"><input type="checkbox" id="swInfo"> Afficher n°, thème, nom</label>
-      <label class="switch"><input type="checkbox" id="swAuto"> Passer au suivant si trouvé</label>
+      <label class="switch"><input type="checkbox" id="swAuto"> Suivant auto si trouvé</label>
     </div>
     <div id="info"></div>
     <div id="msg"></div>
@@ -81,20 +91,19 @@
     <a class="lichess" id="lichess" target="_blank" rel="noopener">♞ Ouvrir dans Lichess ↗</a>
 
     <div class="card inner">
-      <h3>Statistiques</h3>
+      <h3 id="stTitle">Statistiques</h3>
       <div id="stToday"></div>
       <div id="stSession"></div>
       <div class="bar" id="bar"><i class="ok"></i><i class="ko"></i></div>
       <div id="stProgress" class="muted"></div>
       <div id="stLists" class="muted"></div>
+      <div id="stNote" class="muted"></div>
     </div>
 
-    <div class="row">
-      <button id="btnReview">📋 Ratés / enregistrés</button>
-    </div>
+    <div class="row"><button id="btnReview">📋 Ratés / enregistrés</button></div>
 
     <details class="card inner" id="filterBox">
-      <summary><b>Réglages et sélection des problèmes</b> <span class="muted" id="poolCount"></span></summary>
+      <summary><b>Réglages et problèmes inclus</b> <span class="muted" id="poolCount"></span></summary>
       <label class="block">Nom de la session <input type="text" id="setName"></label>
       <div id="setForm" class="form"></div>
     </details>
@@ -107,9 +116,10 @@
   </aside>
 </main>
 
+<!-- ============ fenêtres ============ -->
 <div id="review" class="modal" hidden>
   <div class="modal-box">
-    <div class="row between"><h2 style="margin:0">Problèmes à revoir</h2><button id="btnReviewClose">✕ Fermer</button></div>
+    <div class="row between"><h2 style="margin:0" id="revTitle">Problèmes à revoir</h2><button id="btnReviewClose">✕ Fermer</button></div>
     <div class="row" id="revTabs">
       <button data-tab="failed" class="primary">Ratés</button>
       <button data-tab="saved">Enregistrés ★</button>
@@ -120,6 +130,25 @@
     <div class="row"><button id="btnReplayList" class="primary">▶ Rejouer cette liste</button><span class="muted" id="revNote"></span></div>
   </div>
 </div>
+
+<div id="runDlg" class="modal" hidden>
+  <div class="modal-box" style="max-width:520px">
+    <h2 style="margin-top:0">Nouveau sous-run</h2>
+    <p class="muted" style="margin-top:-6px">Un sous-run est indépendant : ses résultats n’affectent pas les statistiques du run principal.</p>
+    <label class="block">Contenu
+      <select id="rdType">
+        <option value="classic">Run classique : tous les problèmes inclus</option>
+        <option value="failed">Ratés du run en cours</option>
+        <option value="saved">Problèmes enregistrés ★</option>
+        <option value="both">Ratés + enregistrés</option>
+      </select></label>
+    <label class="block">Nom <input type="text" id="rdName"></label>
+    <label class="block">Ordre <select id="rdOrder"><option value="seq">séquentiel (par numéro)</option><option value="rand">aléatoire</option></select></label>
+    <div id="rdInfo" class="muted"></div>
+    <div class="row" style="margin-top:12px"><button id="rdOk" class="primary">Démarrer le sous-run</button><button id="rdCancel">Annuler</button></div>
+  </div>
+</div>
+
 <div id="toast" hidden></div>
 <script src="js/engine.js"></script>
 <script src="js/db.js"></script>

@@ -6,21 +6,25 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : "id" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
 const GLYPH = { K: "♚", Q: "♛", R: "♜", B: "♝", N: "♞", P: "♟" };
 const glyph = p => GLYPH[p.toUpperCase()] + "\uFE0E";
+const dshort = () => new Date().toLocaleDateString("fr-FR");
 
 let manifest = [];        // séries publiées sur le site (books/index.json)
 let localBooks = [];      // séries importées dans ce navigateur
 let sessions = [];
 const bookCache = {};
 let S = null;             // session courante
-let B = null;             // série courante {id,title,problems}
+let B = null;             // série de la session {id,title,problems}
+let NB = null;            // série choisie dans le formulaire de création
 let st = null;            // état du problème affiché
 let hist = [];            // numéros déjà affichés (bouton « Précédent »)
 let timers = [];
-let poolCache = null;
+let poolCache = null, incCache = null;
 let revTab = "failed";
 
-const DEFAULT_CFG = () => ({ from: null, to: null, exclNums: [], exclText: "", exclude: [], source: "all",
+/* Réglages d'une session. Les problèmes « inclus » = séries filtrées par plage, exclusions et thèmes cochés. */
+const DEFAULT_CFG = () => ({ from: null, to: null, exclNums: [], exclText: "", exclude: [],
                              order: "seq", includeNoSol: false, hideInfo: true, showTargets: true });
+const MAIN = () => ({ id: "main", name: "Run principal", kind: "main", state: {}, log: [], last: null, created: Date.now() });
 
 /* ================= utilitaires ================= */
 function toast(msg) {
@@ -45,8 +49,7 @@ function normalize(data) {
   return out;
 }
 const usable = x => ["ok", "ambiguous", "partial"].includes(x.status) || /Mate in (one|two|1|2)\b/i.test(x.theme);
-/* « 12, 40-55, 600 » -> [[12,12],[40,55],[600,600]] */
-function parseRanges(txt) {
+function parseRanges(txt) {   // « 12, 40-55, 600 » -> [[12,12],[40,55],[600,600]]
   const out = [];
   for (const tok of String(txt || "").split(/[\s,;]+/).filter(Boolean)) {
     const m = tok.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/);
@@ -54,6 +57,13 @@ function parseRanges(txt) {
     const a = +m[1], b = m[2] ? +m[2] : a; out.push([Math.min(a, b), Math.max(a, b)]);
   }
   return { ranges: out };
+}
+const inRanges = (n, rs) => rs.some(([a, b]) => n >= a && n <= b);
+function includedProblems(book, cfg) {
+  return book.problems.filter(p =>
+    !(cfg.from != null && p.number < cfg.from) && !(cfg.to != null && p.number > cfg.to) &&
+    !inRanges(p.number, cfg.exclNums || []) && !cfg.exclude.includes(p.theme) && (cfg.includeNoSol || usable(p)))
+    .sort((a, b) => a.number - b.number);
 }
 
 /* ================= séries (livres) ================= */
@@ -74,54 +84,72 @@ async function getBook(id) {
   return book;
 }
 const allBooks = () => [...manifest.map(b => ({ ...b, local: false })), ...localBooks.map(b => ({ id: b.id, title: b.title, local: true }))];
-const themesOf = book => [...new Set(book.problems.map(p => p.theme).filter(Boolean))];
+function themeCounts(book) {
+  const m = new Map();
+  for (const p of book.problems) if (p.theme) m.set(p.theme, (m.get(p.theme) || 0) + 1);
+  return m;
+}
 
-/* ================= formulaire de réglages (création + session) ================= */
+/* ================= formulaire « problèmes inclus » (création + session) ================= */
 function formHTML(p) {
   return `
+  <div class="row"><b class="count" id="${p}Count"></b></div>
+  <div class="muted">Thèmes inclus :
+    <a href="#" data-p="${p}" data-act="all">tout cocher</a> · <a href="#" data-p="${p}" data-act="none">tout décocher</a></div>
+  <div class="themes" id="${p}Themes"></div>
   <div class="row"><label>Du n° <input type="number" id="${p}From" min="1" placeholder="début"></label>
     <label>au n° <input type="number" id="${p}To" min="1" placeholder="fin"></label></div>
-  <label class="block">Exclure des problèmes (numéros ou plages)
+  <label class="block">Retirer des numéros ou plages
     <input type="text" id="${p}ExclNums" placeholder="ex. 12, 40-55, 600"></label>
+  <label class="switch"><input type="checkbox" id="${p}NoSol"> Inclure les problèmes sans solution exploitable</label>
   <div class="row">
     <label>Ordre <select id="${p}Order"><option value="seq">séquentiel (par numéro)</option><option value="rand">aléatoire</option></select></label>
-    <label>Parmi <select id="${p}Source"><option value="all">tous</option><option value="unseen">non joués</option>
-      <option value="failed">à revoir (ratés)</option><option value="saved">enregistrés ★</option></select></label>
   </div>
   <label class="switch"><input type="checkbox" id="${p}HideInfo"> Masquer n°, thème et nom par défaut</label>
-  <label class="switch"><input type="checkbox" id="${p}Targets"> Afficher les cases possibles quand on sélectionne une pièce</label>
-  <label class="switch"><input type="checkbox" id="${p}NoSol"> Inclure les problèmes sans solution exploitable</label>
-  <div class="muted">Thèmes à exclure : <a href="#" data-p="${p}" data-act="none">aucun</a> · <a href="#" data-p="${p}" data-act="all">tous</a></div>
-  <div class="themes" id="${p}Themes"></div>`;
+  <label class="switch"><input type="checkbox" id="${p}Targets"> Afficher les cases possibles quand on sélectionne une pièce</label>`;
 }
-function fillForm(p, cfg, themes) {
+function fillForm(p, cfg, book) {
+  const counts = themeCounts(book);
   $(p + "From").value = cfg.from ?? ""; $(p + "To").value = cfg.to ?? "";
-  $(p + "ExclNums").value = cfg.exclText || ""; $(p + "Order").value = cfg.order; $(p + "Source").value = cfg.source;
+  $(p + "ExclNums").value = cfg.exclText || ""; $(p + "Order").value = cfg.order;
   $(p + "HideInfo").checked = !!cfg.hideInfo; $(p + "Targets").checked = !!cfg.showTargets; $(p + "NoSol").checked = !!cfg.includeNoSol;
-  $(p + "Themes").innerHTML = themes.map(t => `<label class="muted"><input type="checkbox" value="${esc(t)}" ${cfg.exclude.includes(t) ? "checked" : ""}> ${esc(t)}</label>`).join("");
+  $(p + "Themes").innerHTML = [...counts].map(([t, n]) =>
+    `<label class="muted"><input type="checkbox" value="${esc(t)}" ${cfg.exclude.includes(t) ? "" : "checked"}> ${esc(t)} (${n})
+     <a href="#" class="only" data-p="${p}" data-only="${esc(t)}">seul</a></label>`).join("");
+  updCount(p, book);
 }
-function readForm(p) {
+function readForm(p, silent) {
   const num = v => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
   const rg = parseRanges($(p + "ExclNums").value);
-  if (rg.error) { toast(rg.error); return null; }
+  if (rg.error) { if (!silent) toast(rg.error); return null; }
   return {
     from: num($(p + "From").value), to: num($(p + "To").value), exclNums: rg.ranges, exclText: $(p + "ExclNums").value.trim(),
-    exclude: [...$(p + "Themes").querySelectorAll("input:checked")].map(i => i.value),
-    source: $(p + "Source").value, order: $(p + "Order").value, includeNoSol: $(p + "NoSol").checked,
+    exclude: [...$(p + "Themes").querySelectorAll("input:not(:checked)")].map(i => i.value),
+    order: $(p + "Order").value, includeNoSol: $(p + "NoSol").checked,
     hideInfo: $(p + "HideInfo").checked, showTargets: $(p + "Targets").checked
   };
 }
+function updCount(p, book) {
+  const cfg = readForm(p, true);
+  $(p + "Count").textContent = cfg && book ? `${includedProblems(book, cfg).length} problème(s) inclus (sur ${book.problems.length})` : "—";
+}
 document.addEventListener("click", e => {
-  const a = e.target.closest("a[data-act]"); if (!a) return;
+  const a = e.target.closest("a[data-p]"); if (!a) return;
   e.preventDefault();
-  $(a.dataset.p + "Themes").querySelectorAll("input").forEach(i => { i.checked = a.dataset.act === "all"; });
-  $(a.dataset.p + "Themes").dispatchEvent(new Event("change", { bubbles: true }));
+  const box = $(a.dataset.p + "Themes");
+  if (a.dataset.only !== undefined) box.querySelectorAll("input").forEach(i => { i.checked = i.value === a.dataset.only; });
+  else box.querySelectorAll("input").forEach(i => { i.checked = a.dataset.act === "all"; });
+  box.dispatchEvent(new Event("change", { bubbles: true }));
 });
+$("newForm").addEventListener("input", () => updCount("n", NB));
+$("newForm").addEventListener("change", () => updCount("n", NB));
+$("setForm").addEventListener("input", () => updCount("s", B));
 
 /* ================= accueil ================= */
 async function loadAll() {
   localBooks = await DB.all("books");
   sessions = (await DB.all("sessions")).sort((a, b) => b.updated - a.updated);
+  sessions.forEach(migrate);
   try {
     const r = await fetch("books/index.json", { cache: "no-cache" });
     manifest = r.ok ? await r.json() : [];
@@ -132,15 +160,16 @@ async function loadAll() {
   }
 }
 function showNotice(t) { const n = $("notice"); n.textContent = t; n.hidden = !t; }
-function sessionSummary(s) {
-  const vals = Object.values(s.state || {});
+function sessionSummary(s) {          // toujours le run principal
+  const main = s.runs.find(r => r.id === "main") || s.runs[0];
+  const vals = Object.values(main.state || {});
   const ok = vals.filter(v => v.r === 1).length, ko = vals.length - ok;
-  const log = s.log || [], good = log.filter(e => e.r).length;
-  return { seen: vals.length, ok, ko, pct: log.length ? Math.round(100 * good / log.length) : null };
+  const log = main.log || [], good = log.filter(e => e.r).length;
+  return { seen: vals.length, ok, ko, pct: log.length ? Math.round(100 * good / log.length) : null, subs: s.runs.length - 1 };
 }
 async function refreshNewForm() {
   const id = $("newBook").value; if (!id) return;
-  try { const book = await getBook(id); fillForm("n", DEFAULT_CFG(), themesOf(book)); }
+  try { NB = await getBook(id); fillForm("n", DEFAULT_CFG(), NB); }
   catch (e) { toast(e.message); }
 }
 async function renderHome() {
@@ -152,7 +181,7 @@ async function renderHome() {
     const m = sessionSummary(s);
     const dt = new Date(s.updated).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
     return `<div class="item" data-id="${s.id}">
-      <div class="t"><b>${esc(s.name)}</b><span class="muted">${esc(s.bookTitle)} · ${m.seen} problèmes vus · ${m.ko} à revoir · réussite ${m.pct ?? "—"}${m.pct != null ? " %" : ""} · ${dt}</span>
+      <div class="t"><b>${esc(s.name)}</b><span class="muted">${esc(s.bookTitle)} · ${m.seen} problèmes vus (run principal) · ${m.ko} à revoir · réussite ${m.pct ?? "—"}${m.pct != null ? " %" : ""}${m.subs ? ` · ${m.subs} sous-run(s)` : ""} · ${dt}</span>
         <div class="mini"><i class="ok" style="width:${m.seen ? 100 * m.ok / m.seen : 0}%"></i><i class="ko" style="width:${m.seen ? 100 * m.ko / m.seen : 0}%"></i></div></div>
       <div class="row">
         <button class="primary" data-act="open">Reprendre</button>
@@ -179,7 +208,7 @@ $("sessions").addEventListener("click", async e => {
   const id = btn.closest(".item").dataset.id, s = sessions.find(x => x.id === id);
   if (btn.dataset.act === "open") openSession(id);
   else if (btn.dataset.act === "export") exportSession(s);
-  else if (btn.dataset.act === "del" && confirm(`Supprimer la session « ${s.name} » ? Cette action est définitive.`)) {
+  else if (btn.dataset.act === "del" && confirm(`Supprimer la session « ${s.name} » (et tous ses runs) ? Cette action est définitive.`)) {
     await DB.del("sessions", id); sessions = sessions.filter(x => x.id !== id); renderHome(); toast("Session supprimée");
   }
 });
@@ -191,15 +220,13 @@ $("books").addEventListener("click", async e => {
   await DB.del("books", id); localBooks = localBooks.filter(x => x.id !== id); delete bookCache[id]; renderHome();
 });
 $("btnCreate").onclick = async () => {
-  const bookId = $("newBook").value; if (!bookId) return;
+  const bookId = $("newBook").value; if (!bookId || !NB) return;
   const cfg = readForm("n"); if (!cfg) return;
-  try {
-    const book = await getBook(bookId);
-    const name = $("newName").value.trim() || `${book.title} – ${new Date().toLocaleDateString("fr-FR")}`;
-    const s = { id: uid(), name, bookId, bookTitle: book.title, created: Date.now(), updated: Date.now(),
-                cfg, autoNext: false, state: {}, saved: [], log: [], last: null };
-    await DB.put("sessions", s); sessions.unshift(s); $("newName").value = ""; openSession(s.id);
-  } catch (e) { toast(e.message); }
+  if (!includedProblems(NB, cfg).length) return toast("Aucun problème inclus : coche au moins un thème.");
+  const name = $("newName").value.trim() || `${NB.title} – ${dshort()}`;
+  const s = { id: uid(), name, bookId, bookTitle: NB.title, created: Date.now(), updated: Date.now(),
+              cfg, autoNext: false, saved: [], runs: [MAIN()], cur: "main" };
+  await DB.put("sessions", s); sessions.unshift(s); $("newName").value = ""; openSession(s.id);
 };
 $("btnImpBook").onclick = async () => {
   const title = $("impTitle").value.trim(), f = $("impFile").files[0];
@@ -214,7 +241,7 @@ $("btnImpBook").onclick = async () => {
   } catch (e) { toast(e.message); }
 };
 function exportSession(s) {
-  const blob = new Blob([JSON.stringify({ format: "chess-trainer-session", version: 2, session: s }, null, 1)], { type: "application/json" });
+  const blob = new Blob([JSON.stringify({ format: "chess-trainer-session", version: 3, session: s }, null, 1)], { type: "application/json" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
   a.download = "session-" + s.name.replace(/[^\w\-]+/g, "_").slice(0, 40) + ".json";
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -224,65 +251,151 @@ $("fileSession").onchange = async e => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
   try {
     const d = JSON.parse(await f.text()), s = d.session;
-    if (d.format !== "chess-trainer-session" || !s || !s.state || !s.bookId) throw new Error("Ce fichier n'est pas une session exportée.");
+    if (d.format !== "chess-trainer-session" || !s || !s.bookId || !(s.runs || s.state)) throw new Error("Ce fichier n'est pas une session exportée.");
+    migrate(s);
     if (sessions.some(x => x.id === s.id)) { s.id = uid(); s.name += " (importée)"; }
     s.updated = Date.now(); await DB.put("sessions", s); sessions.unshift(s); renderHome();
     toast(allBooks().some(b => b.id === s.bookId) ? "Session importée" : "Session importée — la série « " + s.bookTitle + " » doit être disponible pour la reprendre.");
   } catch (err) { toast(err.message); }
 };
 
-/* ================= session ================= */
-async function saveSession() { S.updated = Date.now(); await DB.put("sessions", S); }
-function migrate(s) {   // anciennes sessions (v1) : filter + showInfo -> cfg
-  if (s.cfg) { s.cfg = { ...DEFAULT_CFG(), ...s.cfg }; return; }
-  const f = s.filter || {};
-  s.cfg = { ...DEFAULT_CFG(), from: f.from ?? null, to: f.to ?? null, exclude: f.exclude || [], source: f.source || "all",
-            order: f.order || "seq", includeNoSol: !!f.includeNoSol, hideInfo: !s.showInfo };
+/* ================= sessions & runs ================= */
+function migrate(s) {   // anciennes versions -> v3 (cfg + runs)
+  if (!s.cfg) {
+    const f = s.filter || {};
+    s.cfg = { ...DEFAULT_CFG(), from: f.from ?? null, to: f.to ?? null, exclude: f.exclude || [],
+              order: f.order || "seq", includeNoSol: !!f.includeNoSol, hideInfo: !s.showInfo };
+  } else s.cfg = { ...DEFAULT_CFG(), ...s.cfg };
+  delete s.cfg.source; delete s.filter; delete s.showInfo;
+  if (!s.runs) {
+    s.runs = [{ ...MAIN(), state: s.state || {}, log: s.log || [], last: s.last ?? null, created: s.created }];
+    delete s.state; delete s.log; delete s.last;
+  }
+  if (!s.saved) s.saved = [];
+  if (!s.cur || !s.runs.some(r => r.id === s.cur)) s.cur = "main";
 }
+const R = () => S.runs.find(r => r.id === S.cur) || S.runs[0];
+const byNum = () => (B._by || (B._by = new Map(B.problems.map(p => [p.number, p]))));
+async function saveSession() { S.updated = Date.now(); await DB.put("sessions", S); }
+function resetCaches() { poolCache = null; incCache = null; }
+function incl_() { return incCache || (incCache = includedProblems(B, S.cfg)); }
+function runProblems(run) {            // problèmes d'un run
+  if (run.kind === "main") return incl_();
+  const m = byNum();
+  return run.nums.map(n => m.get(n)).filter(Boolean).sort((a, b) => a.number - b.number);
+}
+function pool_() { return poolCache || (poolCache = runProblems(R())); }
+const orderOf = run => run.kind === "main" ? S.cfg.order : (run.order || "seq");
+function seenIn(run) {                 // problèmes du run déjà joués (parmi les problèmes du run)
+  const set = new Set(runProblems(run).map(p => p.number));
+  return Object.keys(run.state).filter(n => set.has(+n)).length;
+}
+
 async function openSession(id) {
   const s = sessions.find(x => x.id === id);
   try { B = await getBook(s.bookId); } catch (e) { return toast(e.message); }
-  S = s; migrate(S); hist = []; poolCache = null; st = null;
+  S = s; hist = []; resetCaches(); st = null;
   $("home").hidden = true; $("train").hidden = false; $("btnHome").hidden = false;
   $("hdrSession").textContent = `${S.name} · ${B.title}`;
   $("swAuto").checked = !!S.autoNext; $("setName").value = S.name;
-  fillForm("s", S.cfg, themesOf(B)); refreshStats();
-  const pool = pool_();
-  const start = pool.find(p => p.number === S.last) || nextIn(pool, S.last ?? 0, true);
+  fillForm("s", S.cfg, B); renderRuns(); refreshStats();
+  startRun();
+}
+function startRun() {
+  const pool = pool_(), run = R();
+  const start = pool.find(p => p.number === run.last) || nextIn(pool, 0, true);
   if (start) openProblem(start); else emptyPool();
 }
 $("btnHome").onclick = () => { timers.forEach(clearTimeout); timers = []; S = null; st = null; renderHome(); };
 
-/* ---------- sélection des problèmes ---------- */
-function inRanges(n, rs) { return rs.some(([a, b]) => n >= a && n <= b); }
-function pool_() {
-  if (poolCache) return poolCache;
-  const f = S.cfg, saved = new Set(S.saved);
-  poolCache = B.problems.filter(p => {
-    if (f.from != null && p.number < f.from) return false;
-    if (f.to != null && p.number > f.to) return false;
-    if (inRanges(p.number, f.exclNums || [])) return false;
-    if (f.exclude.includes(p.theme)) return false;
-    if (!f.includeNoSol && !usable(p)) return false;
-    const s = S.state[p.number];
-    if (f.source === "unseen") return !s;
-    if (f.source === "failed") return s && s.r === 0;
-    if (f.source === "saved") return saved.has(p.number);
-    return true;
-  }).sort((a, b) => a.number - b.number);
-  return poolCache;
+/* ---------- barre des runs ---------- */
+function renderRuns() {
+  $("runSel").innerHTML = S.runs.map(r => {
+    const t = runProblems(r).length;
+    return `<option value="${r.id}">${r.kind === "main" ? "★ " : ""}${esc(r.name)} (${seenIn(r)}/${t})</option>`;
+  }).join("");
+  $("runSel").value = S.cur;
+  const sub = R().kind !== "main";
+  $("btnRunRename").disabled = !sub; $("btnRunDel").disabled = !sub;
+  $("incCount").innerHTML = `<span class="count">${incl_().length}</span> problèmes inclus` +
+    (sub ? ` · ce sous-run : <span class="count">${pool_().length}</span>` : "");
 }
+$("runSel").onchange = async () => {
+  S.cur = $("runSel").value; poolCache = null; hist = [];
+  await saveSession(); renderRuns(); refreshStats(); startRun();
+};
+$("btnRunRename").onclick = async () => {
+  const r = R(); if (r.kind === "main") return;
+  const v = prompt("Nom du sous-run :", r.name); if (v == null || !v.trim()) return;
+  r.name = v.trim(); await saveSession(); renderRuns(); refreshStats();
+};
+$("btnRunDel").onclick = async () => {
+  const r = R(); if (r.kind === "main") return;
+  if (!confirm(`Supprimer le sous-run « ${r.name} » et ses résultats ? Le run principal n'est pas touché.`)) return;
+  S.runs = S.runs.filter(x => x.id !== r.id); S.cur = "main"; resetCaches(); hist = [];
+  await saveSession(); renderRuns(); refreshStats(); startRun(); toast("Sous-run supprimé");
+};
+
+/* ---------- création d'un sous-run ---------- */
+let rdDirty = false;
+function numsFor(type, run) {
+  const m = byNum(), failed = Object.keys(run.state).map(Number).filter(n => run.state[n].r === 0);
+  let nums;
+  if (type === "classic") nums = incl_().map(p => p.number);
+  else if (type === "failed") nums = failed;
+  else if (type === "saved") nums = S.saved.slice();
+  else nums = [...new Set([...failed, ...S.saved])];
+  return nums.filter(n => m.has(n)).sort((a, b) => a - b);
+}
+function defaultRunName(type) {
+  const run = R();
+  if (type === "classic") return `Run ${S.runs.length + 1} (classique)`;
+  if (type === "failed") return `Ratés de « ${run.name} » – ${dshort()}`;
+  if (type === "saved") return `Enregistrés – ${dshort()}`;
+  return `Ratés + enregistrés – ${dshort()}`;
+}
+function rdRefresh() {
+  const n = numsFor($("rdType").value, R()).length;
+  $("rdInfo").textContent = `${n} problème(s) dans ce sous-run.`; $("rdOk").disabled = !n;
+  if (!rdDirty) $("rdName").value = defaultRunName($("rdType").value);
+}
+function openRunDialog(type) {
+  rdDirty = false; $("rdType").value = type || "classic"; $("rdOrder").value = S.cfg.order;
+  rdRefresh(); $("runDlg").hidden = false;
+}
+$("btnRunNew").onclick = () => openRunDialog("classic");
+$("rdType").onchange = rdRefresh;
+$("rdName").oninput = () => { rdDirty = true; };
+$("rdCancel").onclick = () => { $("runDlg").hidden = true; };
+$("runDlg").addEventListener("click", e => { if (e.target === $("runDlg")) $("runDlg").hidden = true; });
+$("rdOk").onclick = async () => {
+  const type = $("rdType").value, nums = numsFor(type, R());
+  if (!nums.length) return;
+  const run = { id: uid(), name: $("rdName").value.trim() || defaultRunName(type), kind: "sub", nums, order: $("rdOrder").value,
+                type, created: Date.now(), state: {}, log: [], last: null };
+  S.runs.push(run); S.cur = run.id; resetCaches(); hist = [];
+  $("runDlg").hidden = true; $("review").hidden = true;
+  await saveSession(); renderRuns(); refreshStats(); startRun(); toast(`Sous-run « ${run.name} » démarré`);
+};
+
+/* ---------- sélection du prochain problème ---------- */
 function nextIn(pool, afterNumber, inclusive) {
   if (!pool.length) return null;
-  if (S.cfg.order === "rand") {
-    const c = pool.filter(p => p.number !== afterNumber), arr = c.length ? c : pool;
+  const run = R();
+  const unplayed = pool.filter(p => !run.state[p.number]);
+  const cand = unplayed.length ? unplayed : pool;
+  if (!unplayed.length && !nextIn.warned) { nextIn.warned = true; setTimeout(() => { nextIn.warned = false; }, 1500); toast("Run terminé : tous les problèmes ont été joués."); }
+  if (orderOf(run) === "rand") {
+    const c = cand.filter(p => p.number !== afterNumber), arr = c.length ? c : cand;
     return arr[Math.floor(Math.random() * arr.length)];
   }
-  return pool.find(p => inclusive ? p.number >= afterNumber : p.number > afterNumber) || pool[0];
+  return cand.find(p => inclusive ? p.number >= afterNumber : p.number > afterNumber) || cand[0];
 }
+
+/* ---------- réglages ---------- */
 async function settingsChanged() {
   const cfg = readForm("s"); if (!cfg) return;
-  S.cfg = cfg; poolCache = null; refreshStats(); if (st) render(); await saveSession();
+  S.cfg = cfg; resetCaches(); renderRuns(); refreshStats(); if (st) render(); await saveSession();
 }
 $("setForm").innerHTML = formHTML("s");
 $("newForm").innerHTML = formHTML("n");
@@ -292,41 +405,48 @@ $("setName").addEventListener("change", async () => {
   S.name = v; $("hdrSession").textContent = `${S.name} · ${B.title}`; await saveSession();
 });
 
-/* ---------- statistiques ---------- */
+/* ---------- statistiques (du run en cours ; le principal par défaut) ---------- */
 function refreshStats() {
-  const today = new Date().toDateString();
+  const run = R(), pool = pool_(), today = new Date().toDateString();
   let t = 0, tOk = 0, a = 0, aOk = 0;
-  for (const e of S.log) { a++; if (e.r) aOk++; if (new Date(e.ts).toDateString() === today) { t++; if (e.r) tOk++; } }
+  for (const e of run.log) { a++; if (e.r) aOk++; if (new Date(e.ts).toDateString() === today) { t++; if (e.r) tOk++; } }
   const pc = (x, y) => y ? ` (${Math.round(100 * x / y)} %)` : "";
+  $("stTitle").textContent = run.kind === "main" ? "Statistiques — run principal" : `Statistiques — sous-run « ${run.name} »`;
   $("stToday").innerHTML = `<b>Aujourd’hui</b> : ${tOk}/${t} réussis${pc(tOk, t)}`;
-  $("stSession").innerHTML = `<b>Depuis le début</b> : ${aOk}/${a} réussis${pc(aOk, a)}`;
-  const total = B.problems.filter(p => S.cfg.includeNoSol || usable(p)).length;
-  const nums = new Set(B.problems.map(p => String(p.number)));
-  const vals = Object.entries(S.state).filter(([n]) => nums.has(n));
-  const ok = vals.filter(([, v]) => v.r === 1).length, ko = vals.length - ok;
+  $("stSession").innerHTML = `<b>Depuis le début du run</b> : ${aOk}/${a} réussis${pc(aOk, a)}`;
+  // avancement : uniquement sur les problèmes INCLUS dans ce run
+  const set = new Set(pool.map(p => p.number));
+  const vals = Object.entries(run.state).filter(([n]) => set.has(+n));
+  const ok = vals.filter(([, v]) => v.r === 1).length, ko = vals.length - ok, total = pool.length;
   const [bOk, bKo] = $("bar").querySelectorAll("i");
   bOk.style.width = total ? 100 * ok / total + "%" : "0"; bKo.style.width = total ? 100 * ko / total + "%" : "0";
-  $("stProgress").textContent = `Avancement du livre : ${vals.length}/${total} problèmes vus${pc(vals.length, total)} — ${ok} réussis · ${ko} ratés`;
-  $("stLists").textContent = `À revoir : ${ko} · Enregistrés ★ : ${S.saved.length}`;
-  $("poolCount").textContent = `— ${pool_().length} dans la sélection`;
+  $("stProgress").textContent = `Avancement : ${vals.length}/${total} problèmes inclus joués${pc(vals.length, total)} — ${ok} réussis · ${ko} ratés`;
+  $("stLists").textContent = `À revoir : ${ko} · Enregistrés ★ (session) : ${S.saved.length}`;
+  $("stNote").textContent = run.kind === "main" ? "" : "Ces chiffres sont ceux du sous-run ; les statistiques du run principal ne sont pas modifiées.";
+  $("poolCount").textContent = `— ${incl_().length} problème(s) inclus`;
   if (st) $("btnSave").textContent = S.saved.includes(st.x.number) ? "★ Enregistré" : "☆ Enregistrer";
+  const opt = $("runSel").querySelector(`option[value="${run.id}"]`);
+  if (opt) opt.textContent = `${run.kind === "main" ? "★ " : ""}${run.name} (${vals.length}/${total})`;
 }
 async function record(r) {
   if (st.recorded) return;
   st.recorded = true;
-  const n = st.x.number, prev = S.state[n];
-  S.state[n] = { r, c: (prev ? prev.c : 0) + 1, ts: Date.now(), t: [] };
-  S.log.push({ n, r, ts: Date.now() });
-  poolCache = null; syncTries(); refreshStats(); await saveSession();
+  const run = R(), n = st.x.number;
+  if (run.state[n]) { st.owns = false; return; }      // un problème n'est compté qu'une fois par run
+  st.owns = true;
+  run.state[n] = { r, c: 1, ts: Date.now(), t: [] };
+  run.log.push({ n, r, ts: Date.now() });
+  syncTries(); refreshStats(); await saveSession();
 }
 function syncTries() {   // mémorise les coups essayés lors de cette présentation
-  const e = S.state[st.x.number]; if (e) e.t = st.tries.slice(-8);
+  if (!st.owns) return;
+  const e = R().state[st.x.number]; if (e) e.t = st.tries.slice(-8);
 }
 $("btnSave").onclick = async () => {
   if (!st) return;
   const n = st.x.number, i = S.saved.indexOf(n);
   if (i >= 0) S.saved.splice(i, 1); else S.saved.push(n);
-  poolCache = null; refreshStats(); await saveSession();
+  refreshStats(); await saveSession();
   toast(i >= 0 ? "Retiré des problèmes enregistrés" : "Problème enregistré ★");
 };
 
@@ -334,7 +454,7 @@ $("btnSave").onclick = async () => {
 function emptyPool() {
   timers.forEach(clearTimeout); timers = []; st = null;
   $("board").querySelectorAll(".sq").forEach(e => e.remove());
-  setMsg("Aucun problème dans la sélection", "Modifie les réglages (numéros, thèmes exclus, source) pour continuer.", "");
+  setMsg("Aucun problème dans ce run", "Modifie les problèmes inclus (réglages) ou choisis un autre run.", "");
   $("info").textContent = ""; $("turn").textContent = ""; $("solBox").hidden = true; $("rawBox").hidden = true;
   $("btnRetry").disabled = true; $("lichess").removeAttribute("href");
   refreshStats();
@@ -352,9 +472,9 @@ function openProblem(x, fromHistory) {
   { let b = board, w = white;
     for (const s of x.plies) { const m = moveFromSan(b, w, s); if (!m) break; book.push(m); b = applyMove(b, m); w = !w; } }
   const mode = (n && x.status !== "missing_piece") ? "mate" : (book.length ? "book" : "free");
-  st = { x, board, mover: white, n, mode, book, idx: 0, cursor: board.slice(), turn: white, sel: null, last: null,
-         state: "play", history: [{ b: board.slice(), w: white, idx: 0 }], busy: false, recorded: false, tries: [] };
-  S.last = x.number; saveSession();
+  st = { x, board, mover: white, n, mode, book, idx: 0, cursor: board.slice(), turn: white, sel: null, last: null, mark: null,
+         state: "play", history: [{ b: board.slice(), w: white, idx: 0 }], busy: false, recorded: false, owns: false, tries: [] };
+  R().last = x.number; saveSession();
   $("swInfo").checked = !S.cfg.hideInfo;
   $("solBox").hidden = true; $("rawBox").hidden = true; $("btnRetry").disabled = true;
   $("lichess").href = "https://lichess.org/analysis/standard/" + x.fen.trim().replace(/\s+/g, "_");
@@ -390,6 +510,7 @@ function render() {
     if (c === 0) { const e = document.createElement("span"); e.className = "coord r"; e.textContent = 8 - (i >> 3); d.appendChild(e); }
     if (r === 7) { const e = document.createElement("span"); e.className = "coord f"; e.textContent = FILES[i & 7]; d.appendChild(e); }
     if (b[i] !== ".") { const p = document.createElement("span"); p.className = "p " + (isWhite(b[i]) ? "w" : "b"); p.textContent = glyph(b[i]); d.appendChild(p); }
+    if (st.mark && st.mark.sq === i) { const k = document.createElement("span"); k.className = "badge " + (st.mark.ok ? "ok" : "ko"); k.textContent = st.mark.ok ? "✓" : "✗"; d.appendChild(k); }
     d.onclick = () => onSquare(i);
     bd.appendChild(d);
   }
@@ -436,6 +557,7 @@ function playUser(m) {
     if (correct && (mated || st.idx + 1 >= st.book.length)) finished = true;
   }
   st.tries.push({ san, ok: correct ? 1 : 0 });
+  st.mark = { sq: m.t, ok: correct };                      // pastille ✓ / ✗ sur la case d'arrivée
   if (correct && finished) return success();
   if (!correct) return failure(san);
   syncTries(); render(); st.busy = true;
@@ -448,32 +570,33 @@ function playUser(m) {
     } else reply = bk;
     st.idx += 2; st.busy = false;
     if (!reply) return success(true);
-    pushState(reply); render(); setMsg("Bien joué !", "Continue.", "ok");
+    st.mark = null; pushState(reply); render(); setMsg("Bien joué !", "Continue.", "ok");
     if (st.mode === "book" && st.idx >= st.book.length) success(true);
   }, 450));
 }
+const NOTE_ALREADY = " (déjà joué dans ce run : résultat non recompté)";
 async function failure(san) {
   st.state = "wrong"; flash("flash-bad"); render();
-  setMsg("Ce n’est pas la bonne solution", `Ton coup : ${san} ✗. Tu peux réessayer ou afficher la solution.`, "bad");
   $("btnRetry").disabled = false;
   await record(0); syncTries(); saveSession();
+  setMsg("Ce n’est pas la bonne solution", `Ton coup : ${san} ✗. Tu peux réessayer ou afficher la solution.` + (st.owns ? "" : NOTE_ALREADY), "bad");
 }
 async function success(partial) {
   st.state = "done"; flash("flash-ok"); render();
-  setMsg("Bravo, problème résolu !", partial ? "Tu as suivi toute la ligne connue du livre." : "", "ok");
   $("btnRetry").disabled = false;
-  if (S.autoNext) timers.push(setTimeout(goNext, 900));
   await record(1); syncTries(); saveSession();
+  setMsg("Bravo, problème résolu !", (partial ? "Tu as suivi toute la ligne connue du livre." : "") + (st.owns ? "" : NOTE_ALREADY), "ok");
+  if (S.autoNext) timers.push(setTimeout(goNext, 900));
 }
 function retry() {
   timers.forEach(clearTimeout); timers = [];
   if (st.state === "done" || st.state === "solution") {
-    const keep = st.tries, rec = st.recorded; openProblem(st.x, true); st.tries = keep; st.recorded = rec; return;
+    const keep = st.tries, rec = st.recorded, own = st.owns; openProblem(st.x, true); st.tries = keep; st.recorded = rec; st.owns = own; return;
   }
   const h = st.history; let e = null;
   while (h.length > 1) { const t = h.pop(); if (t.user) { e = t; break; } }
   if (e) { st.cursor = e.b; st.turn = e.w; st.idx = e.idx; st.last = null; }
-  st.sel = null; st.state = "play"; st.busy = false; render();
+  st.sel = null; st.mark = null; st.state = "play"; st.busy = false; render();
   setMsg(st.turn ? "Aux blancs de jouer" : "Aux noirs de jouer", "Réessaie !", "");
   $("btnRetry").disabled = true;
 }
@@ -502,7 +625,7 @@ async function showSolution() {
   const tried = st.tries.length ? `<div>Ton essai : <span class="try">${triesHTML(st.tries)}</span></div>` : "";
   box.innerHTML = tried + (line ? `<div>Solution : ${esc(line)}</div><small>${esc(hint)}</small>` : '<span style="font-family:system-ui">Aucune ligne exploitable. Voir le texte brut ci-dessous.</span>');
   if (x.raw) { $("rawBox").hidden = false; $("rawTxt").textContent = x.raw; } else $("rawBox").hidden = true;
-  st.cursor = st.board.slice(); st.turn = st.mover; st.last = null; st.sel = null; st.state = "solution"; st.busy = true; render();
+  st.cursor = st.board.slice(); st.turn = st.mover; st.last = null; st.sel = null; st.mark = null; st.state = "solution"; st.busy = true; render();
   let t = 300;
   (moves || []).forEach(m => { timers.push(setTimeout(() => { pushState(m); render(); }, t)); t += 850; });
   timers.push(setTimeout(() => { st.busy = false; }, t));
@@ -518,13 +641,13 @@ function goNext() {
 }
 function goPrev() {
   const n = hist.pop(); if (n == null) return toast("Pas de problème précédent");
-  const x = B.problems.find(p => p.number === n); if (x) openProblem(x, true);
+  const x = byNum().get(n); if (x) openProblem(x, true);
 }
 $("btnNext").onclick = goNext; $("btnPrev").onclick = goPrev;
 $("btnRetry").onclick = () => st && retry();
 $("btnSol").onclick = () => st && showSolution();
 $("btnGo").onclick = () => {
-  const n = parseInt($("goNum").value, 10), x = B.problems.find(p => p.number === n);
+  const n = parseInt($("goNum").value, 10), x = byNum().get(n);
   if (x) openProblem(x); else toast("Pas de problème n° " + n);
 };
 $("goNum").onkeydown = e => { if (e.key === "Enter") $("btnGo").click(); };
@@ -532,34 +655,36 @@ $("swInfo").onchange = () => { if (st) updateInfo(); };       // ne concerne que
 $("swAuto").onchange = async () => { if (!S) return; S.autoNext = $("swAuto").checked; await saveSession(); };
 $("swFlip").onchange = () => st && render();
 document.addEventListener("keydown", e => {
-  if (!S || $("train").hidden || !$("review").hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  if (!S || $("train").hidden || !$("review").hidden || !$("runDlg").hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
   if (e.key === "ArrowRight") goNext(); else if (e.key === "ArrowLeft") goPrev();
 });
 
-/* ================= liste des ratés / enregistrés ================= */
+/* ================= liste des ratés / enregistrés (run en cours) ================= */
 function reviewRows() {
-  const saved = new Set(S.saved), byNum = new Map(B.problems.map(p => [p.number, p]));
+  const run = R(), saved = new Set(S.saved), m = byNum();
+  const seen = Object.keys(run.state).map(Number), failed = seen.filter(n => run.state[n].r === 0);
   let nums;
-  const seen = Object.keys(S.state).map(Number);
-  if (revTab === "failed") nums = seen.filter(n => S.state[n].r === 0);
+  if (revTab === "failed") nums = failed;
   else if (revTab === "saved") nums = [...saved];
-  else if (revTab === "both") nums = [...new Set([...seen.filter(n => S.state[n].r === 0), ...saved])];
+  else if (revTab === "both") nums = [...new Set([...failed, ...saved])];
   else nums = seen;
-  return nums.filter(n => byNum.has(n)).sort((a, b) => a - b).map(n => ({ x: byNum.get(n), s: S.state[n], star: saved.has(n) }));
+  return nums.filter(n => m.has(n)).sort((a, b) => a - b).map(n => ({ x: m.get(n), s: run.state[n], star: saved.has(n) }));
 }
 function renderReview() {
+  const run = R();
+  $("revTitle").textContent = `Problèmes à revoir — ${run.kind === "main" ? "run principal" : run.name}`;
   document.querySelectorAll("#revTabs button").forEach(b => b.classList.toggle("primary", b.dataset.tab === revTab));
   const rows = reviewRows();
   $("revList").innerHTML = rows.length ? rows.map(({ x, s, star }) => {
     const when = s ? new Date(s.ts).toLocaleDateString("fr-FR") : "—";
-    const res = s ? (s.r ? '<span class="okm">réussi</span>' : '<span class="ko">raté</span>') : "pas encore joué";
+    const res = s ? (s.r ? '<span class="okm">réussi</span>' : '<span class="ko">raté</span>') : "pas encore joué dans ce run";
     return `<div class="item" data-n="${x.number}">
       <div class="t"><b>n° ${esc(x.number)} · ${esc(x.theme || "—")}</b>${esc(x.name || "")}
-        <span class="muted">${res} · ${s ? s.c : 0} essai(s) · ${when}${s && s.t && s.t.length ? ` · dernier essai : <span class="try">${triesHTML(s.t)}</span>` : ""}</span></div>
+        <span class="muted">${res} · ${when}${s && s.t && s.t.length ? ` · essai : <span class="try">${triesHTML(s.t)}</span>` : ""}</span></div>
       <div class="row"><button class="primary" data-act="play">Jouer</button><button data-act="star">${star ? "★" : "☆"}</button></div></div>`;
   }).join("") : '<p class="muted">Rien ici pour l’instant.</p>';
   $("revNote").textContent = `${rows.length} problème(s)`;
-  $("btnReplayList").disabled = !rows.length || !["failed", "saved"].includes(revTab);
+  $("btnReplayList").disabled = !rows.length || revTab === "seen";
 }
 $("btnReview").onclick = () => { renderReview(); $("review").hidden = false; };
 $("btnReviewClose").onclick = () => { $("review").hidden = true; };
@@ -568,17 +693,15 @@ $("revTabs").addEventListener("click", e => { const b = e.target.closest("button
 $("revList").addEventListener("click", async e => {
   const btn = e.target.closest("button[data-act]"); if (!btn) return;
   const n = +btn.closest(".item").dataset.n;
-  if (btn.dataset.act === "play") { $("review").hidden = true; openProblem(B.problems.find(p => p.number === n)); }
+  if (btn.dataset.act === "play") { $("review").hidden = true; openProblem(byNum().get(n)); }
   else {
     const i = S.saved.indexOf(n); if (i >= 0) S.saved.splice(i, 1); else S.saved.push(n);
-    poolCache = null; refreshStats(); renderReview(); await saveSession();
+    refreshStats(); renderReview(); await saveSession();
   }
 });
-$("btnReplayList").onclick = async () => {
-  S.cfg.source = revTab === "saved" ? "saved" : "failed"; $("sSource").value = S.cfg.source;
-  poolCache = null; await saveSession(); $("review").hidden = true; refreshStats();
-  const pool = pool_(); if (pool.length) openProblem(nextIn(pool, 0, true)); else emptyPool();
-  toast(`Sélection : ${S.cfg.source === "saved" ? "problèmes enregistrés" : "problèmes à revoir"}`);
+$("btnReplayList").onclick = () => {          // « Rejouer cette liste » = nouveau sous-run avec ces problèmes
+  const type = { failed: "failed", saved: "saved", both: "both" }[revTab];
+  if (type) { $("review").hidden = true; openRunDialog(type); }
 };
 
 /* ================= démarrage ================= */
