@@ -43,7 +43,9 @@ function normalize(data) {
     out.push({
       number: x.number ?? i + 1, fen: x.fen.trim(), name: x.name || "", theme: x.theme || "",
       plies, status: x.solution_status || (plies.length ? "ok" : "unparsed"),
-      san: x.solution_san || "", raw: x.solution_raw || ""
+      san: x.solution_san || "", raw: x.solution_raw || "",
+      tree: Array.isArray(x.solution_tree) && x.solution_tree.length ? x.solution_tree : null,
+      lines: Array.isArray(x.solution_lines) ? x.solution_lines : []
     });
   });
   return out;
@@ -193,8 +195,12 @@ async function renderHome() {
   $("newBook").innerHTML = opts.map(b => `<option value="${esc(b.id)}">${esc(b.title)}${b.local ? " (importée)" : ""}</option>`).join("");
   if (opts.some(b => b.id === prev)) $("newBook").value = prev;
   $("btnCreate").disabled = !opts.length;
-  $("books").innerHTML = opts.length ? opts.map(b => `<div class="item"><div class="t"><b>${esc(b.title)}</b><span class="muted">${b.local ? "Importée dans ce navigateur" + (b.added ? " · ajoutée le " + new Date(b.added).toLocaleDateString("fr-FR", { dateStyle: "long" }) : "") : "Publiée sur le site"}</span></div>
-      ${b.local ? `<button class="danger" data-book="${esc(b.id)}">Retirer</button>` : ""}</div>`).join("")
+  $("books").innerHTML = opts.length ? opts.map(b => {
+    const used = sessions.filter(s => s.bookId === b.id);
+    const usedTxt = used.length ? ` · utilisée par ${used.length} session(s)` : "";
+    return `<div class="item"><div class="t"><b>${esc(b.title)}</b><span class="muted">${b.local ? "Importée dans ce navigateur" + (b.added ? " · ajoutée le " + new Date(b.added).toLocaleDateString("fr-FR", { dateStyle: "long" }) : "") : "Publiée sur le site"}${usedTxt}</span></div>
+      ${b.local ? `<button class="danger" data-book="${esc(b.id)}" ${used.length ? 'disabled title="Impossible de retirer cette série : elle est utilisée par une session. Supprime d\'abord la session."' : ""}>Retirer</button>` : ""}</div>`;
+  }).join("")
     : '<p class="muted">Aucune série disponible. Ajoute-en une sur le site (dossier <code>books/</code>) ou importe un JSON.</p>';
   $("storageNote").textContent = DB.fallback
     ? "IndexedDB indisponible : les données sont enregistrées dans localStorage (capacité plus limitée)."
@@ -215,8 +221,9 @@ $("sessions").addEventListener("click", async e => {
 $("books").addEventListener("click", async e => {
   const btn = e.target.closest("button[data-book]"); if (!btn) return;
   const id = btn.dataset.book, b = localBooks.find(x => x.id === id);
-  const used = sessions.filter(s => s.bookId === id).length;
-  if (!confirm(`Retirer la série « ${b.title} » de ce navigateur ?` + (used ? `\n${used} session(s) l'utilisent et ne pourront plus être reprises.` : ""))) return;
+  const used = sessions.filter(s => s.bookId === id);
+  if (used.length) return toast(`Impossible : la série « ${b.title} » est utilisée par ${used.length} session(s) (${used.map(s => s.name).join(", ")}). Supprime d'abord ces sessions.`);
+  if (!confirm(`Retirer la série « ${b.title} » de ce navigateur ?`)) return;
   await DB.del("books", id); localBooks = localBooks.filter(x => x.id !== id); delete bookCache[id]; renderHome();
 });
 $("btnCreate").onclick = async () => {
@@ -277,6 +284,19 @@ function migrate(s) {   // anciennes versions -> v3 (cfg + runs)
 const R = () => S.runs.find(r => r.id === S.cur) || S.runs[0];
 const byNum = () => (B._by || (B._by = new Map(B.problems.map(p => [p.number, p]))));
 async function saveSession() { S.updated = Date.now(); await DB.put("sessions", S); }
+/* ---------- arbre des variantes ---------- */
+function buildNodes(b, w, arr) {
+  const out = [];
+  for (const n of arr || []) {
+    const m = moveFromSan(b, w, n.san); if (!m) continue;
+    out.push({ m, san: n.san, kids: buildNodes(applyMove(b, m), !w, n.next) });
+  }
+  return out;
+}
+// embranchement = plusieurs réponses adverses possibles à un coup de l'utilisateur
+const hasBranch = userNodes => userNodes.some(u => u.kids.length > 1 || u.kids.some(d => hasBranch(d.kids)));
+const sameMv = (a, b) => a.f === b.f && a.t === b.t && a.pr === b.pr;
+
 function resetCaches() { poolCache = null; incCache = null; }
 function incl_() { return incCache || (incCache = includedProblems(B, S.cfg)); }
 function runProblems(run) {            // problèmes d'un run
@@ -297,7 +317,7 @@ async function openSession(id) {
   S = s; hist = []; resetCaches(); st = null;
   $("home").hidden = true; $("train").hidden = false; $("btnHome").hidden = false;
   $("hdrSession").textContent = `${S.name} · ${B.title}`;
-  $("swAuto").checked = !!S.autoNext; $("setName").value = S.name;
+  $("swAuto").checked = !!S.autoNext; $("swVar").checked = !!S.playVariations; $("setName").value = S.name;
   fillForm("s", S.cfg, B); renderRuns(); refreshStats();
   startRun();
 }
@@ -472,11 +492,14 @@ function openProblem(x, fromHistory) {
   { let b = board, w = white;
     for (const s of x.plies) { const m = moveFromSan(b, w, s); if (!m) break; book.push(m); b = applyMove(b, m); w = !w; } }
   const mode = (n && x.status !== "missing_piece") ? "mate" : (book.length ? "book" : "free");
+  const rootKids = x.tree ? buildNodes(board, white, x.tree) : [];
+  const useTree = !!S.playVariations && mode !== "free" && hasBranch(rootKids);
   st = { x, board, mover: white, n, mode, book, idx: 0, cursor: board.slice(), turn: white, sel: null, last: null, mark: null,
+         cur: { kids: rootKids }, pending: [], useTree, varWait: null,
          state: "play", history: [{ b: board.slice(), w: white, idx: 0 }], busy: false, recorded: false, owns: false, tries: [] };
   R().last = x.number; saveSession();
   $("swInfo").checked = !S.cfg.hideInfo;
-  $("solBox").hidden = true; $("rawBox").hidden = true; $("btnRetry").disabled = true;
+  $("solBox").hidden = true; $("rawBox").hidden = true; $("btnRetry").disabled = true; $("varNote").hidden = true;
   $("lichess").href = "https://lichess.org/analysis/standard/" + x.fen.trim().replace(/\s+/g, "_");
   render(); updateInfo(); refreshStats();
   if (mode === "free") setMsg("Pas de solution exploitable", "Je ne peux pas vérifier tes coups ici : joue librement, ouvre Lichess ou affiche le texte du livre.", "");
@@ -540,11 +563,12 @@ function stepsLeft() { return st.n - Math.floor(st.idx / 2); }
 
 function playUser(m) {
   const san = sanOf(st.cursor, m, st.turn);
-  st.history.push({ b: st.cursor.slice(), w: st.turn, idx: st.idx, user: true });
+  st.history.push({ b: st.cursor.slice(), w: st.turn, idx: st.idx, user: true, cur: st.cur, pending: st.pending, last: st.last });
   pushState(m);
   const mated = isMated(st.cursor, st.turn);
   let correct = false, finished = false;
   if (st.mode === "free") { render(); return; }
+  if (st.useTree) return playUserTree(m, san, mated);
   if (st.mode === "mate") {
     if (mated) { correct = true; finished = true; }
     else if (st.n === 2 && stepsLeft() >= 2) {
@@ -574,6 +598,69 @@ function playUser(m) {
     if (st.mode === "book" && st.idx >= st.book.length) success(true);
   }, 450));
 }
+/* ---------- mode « toutes les variantes » ---------- */
+function playUserTree(m, san, mated) {
+  const kid = st.cur ? st.cur.kids.find(k => sameMv(k.m, m) || (st.x.status === "ambiguous" && k.m.t === m.t && k.m.pr === m.pr)) : null;
+  let correct = false, finished = false;
+  if (st.mode === "mate") {
+    if (mated) { correct = true; finished = true; }
+    else if (st.n === 2 && stepsLeft() >= 2) {
+      const reps = legalMoves(st.cursor, st.turn);
+      correct = reps.length > 0 && reps.every(r => mateIn(applyMove(st.cursor, r), !st.turn, 1));
+    }
+  } else {
+    correct = !!kid;
+    if (correct && (mated || kid.kids.length === 0)) finished = true;
+  }
+  st.tries.push({ san, ok: correct ? 1 : 0 });
+  st.mark = { sq: m.t, ok: correct };
+  if (correct && finished) return lineDone();
+  if (!correct) return failure(san);
+  syncTries(); render(); st.busy = true;
+  timers.push(setTimeout(() => {
+    let replies = kid && kid.kids.length ? kid.kids : null;
+    if (!replies) {                                       // mat trouvé par recherche, hors arbre : une seule réponse
+      const mv = legalMoves(st.cursor, st.turn)[0];
+      if (!mv) { st.busy = false; return lineDone(); }
+      replies = [{ m: mv, san: sanOf(st.cursor, mv, st.turn), kids: [] }];
+    }
+    const first = replies[0];
+    if (replies.length > 1)                                // embranchement : on mémorise les autres réponses
+      st.pending = [...st.pending, { board: st.cursor.slice(), turn: st.turn, idx: st.idx, node: kid, userMove: st.last, rest: replies.slice(1) }];
+    st.idx += 2; st.busy = false; st.mark = null;
+    pushState(first.m); st.cur = first; render();
+    setMsg("Bien joué !", replies.length > 1 ? `Continue. (${replies.length - 1} autre(s) réponse(s) possible(s) à explorer ensuite)` : "Continue.", "ok");
+    if (first.kids.length === 0 && st.mode === "book") lineDone();
+  }, 450));
+}
+function lineDone() {                 // fin d'une ligne : retour au dernier embranchement, sinon problème résolu
+  if (!st.pending.length) return success(false);
+  const p = st.pending[st.pending.length - 1], alt = p.rest[0];
+  st.pending = p.rest.length > 1 ? [...st.pending.slice(0, -1), { ...p, rest: p.rest.slice(1) }] : st.pending.slice(0, -1);
+  st.cursor = p.board.slice(); st.turn = p.turn; st.idx = p.idx; st.last = p.userMove; st.cur = p.node;
+  st.sel = null; st.mark = null; st.state = "play"; st.busy = true;
+  st.varWait = { alt, at: Date.now() + 250 };
+  render();
+  const left = st.pending.reduce((a, q) => a + q.rest.length, 0);
+  $("varNote").innerHTML = `<div class="vt">Autre variante${left ? ` · encore ${left} après celle-ci` : " · la dernière"}</div>
+    <div class="vm">Jouer si les ${p.turn ? "blancs" : "noirs"} répondent ${esc(alt.san)}</div>
+    <div class="vs">Clique n’importe où pour continuer</div>`;
+  $("varNote").hidden = false;
+  setMsg("Variante à explorer", `Reviens au coup précédent : ${p.turn ? "les blancs" : "les noirs"} peuvent aussi répondre ${alt.san}.`, "");
+  $("btnRetry").disabled = true;
+}
+function proceedVar() {
+  const v = st.varWait; if (!v || Date.now() < v.at) return;
+  st.varWait = null; $("varNote").hidden = true;
+  const alt = v.alt;
+  st.idx += 2; st.busy = false;
+  pushState(alt.m); st.cur = alt; render();
+  setMsg("Variante en cours", `Les ${st.turn ? "noirs" : "blancs"} ont répondu ${alt.san}. À toi.`, "");
+  if (alt.kids.length === 0 && st.mode === "book") lineDone();
+}
+document.addEventListener("click", e => { if (st && st.varWait) { e.preventDefault(); e.stopPropagation(); proceedVar(); } }, true);
+document.addEventListener("keydown", e => { if (st && st.varWait && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); proceedVar(); } });
+
 const NOTE_ALREADY = " (déjà joué dans ce run : résultat non recompté)";
 async function failure(san) {
   st.state = "wrong"; flash("flash-bad"); render();
@@ -595,7 +682,7 @@ function retry() {
   }
   const h = st.history; let e = null;
   while (h.length > 1) { const t = h.pop(); if (t.user) { e = t; break; } }
-  if (e) { st.cursor = e.b; st.turn = e.w; st.idx = e.idx; st.last = null; }
+  if (e) { st.cursor = e.b; st.turn = e.w; st.idx = e.idx; st.last = e.last || null; if (e.cur) st.cur = e.cur; if (e.pending) st.pending = e.pending; }
   st.sel = null; st.mark = null; st.state = "play"; st.busy = false; render();
   setMsg(st.turn ? "Aux blancs de jouer" : "Aux noirs de jouer", "Réessaie !", "");
   $("btnRetry").disabled = true;
@@ -623,7 +710,9 @@ async function showSolution() {
              : x.status === "partial" ? "Solution partielle : la lecture du texte s'arrête avant la fin." : "";
   const box = $("solBox"); box.hidden = false;
   const tried = st.tries.length ? `<div>Ton essai : <span class="try">${triesHTML(st.tries)}</span></div>` : "";
-  box.innerHTML = tried + (line ? `<div>Solution : ${esc(line)}</div><small>${esc(hint)}</small>` : '<span style="font-family:system-ui">Aucune ligne exploitable. Voir le texte brut ci-dessous.</span>');
+  const others = (x.lines || []).filter(l => l !== line);
+  const varHtml = others.length ? `<div style="margin-top:6px">Variantes :<br>${others.map(esc).join("<br>")}</div>` : "";
+  box.innerHTML = tried + (line ? `<div>Solution : ${esc(line)}</div>${varHtml}<small>${esc(hint)}</small>` : '<span style="font-family:system-ui">Aucune ligne exploitable. Voir le texte brut ci-dessous.</span>');
   if (x.raw) { $("rawBox").hidden = false; $("rawTxt").textContent = x.raw; } else $("rawBox").hidden = true;
   st.cursor = st.board.slice(); st.turn = st.mover; st.last = null; st.sel = null; st.mark = null; st.state = "solution"; st.busy = true; render();
   let t = 300;
@@ -653,9 +742,15 @@ $("btnGo").onclick = () => {
 $("goNum").onkeydown = e => { if (e.key === "Enter") $("btnGo").click(); };
 $("swInfo").onchange = () => { if (st) updateInfo(); };       // ne concerne que le problème affiché
 $("swAuto").onchange = async () => { if (!S) return; S.autoNext = $("swAuto").checked; await saveSession(); };
+$("swVar").onchange = async () => {
+  if (!S) return; S.playVariations = $("swVar").checked; await saveSession();
+  if (st && st.state === "play" && !st.tries.length && st.idx === 0) { openProblem(st.x, true); }
+  else toast(S.playVariations ? "Variantes activées dès le prochain problème." : "Variantes désactivées dès le prochain problème.");
+};
 $("swFlip").onchange = () => st && render();
 document.addEventListener("keydown", e => {
   if (!S || $("train").hidden || !$("review").hidden || !$("runDlg").hidden || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  if (st && st.varWait) return;
   if (e.key === "ArrowRight") goNext(); else if (e.key === "ArrowLeft") goPrev();
 });
 

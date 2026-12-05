@@ -211,6 +211,9 @@ def merge_glyphs(toks):
     """Un glyphe de pièce isolé ('ill', 'tt:l'...) est recollé à la case qui suit."""
     out = []; pend = ""; pmk = None
     for mk, tx in toks:
+        if tx.startswith("\0"):                      # sentinelle d'un groupe entre crochets
+            if pend: out.append((None, pend))
+            pend = ""; pmk = None; out.append((mk, tx)); continue
         if mk is not None and tx and not SQ.search(tx) and len(tx) <= 5 and tx.lower() not in STOP and not re.fullmatch(r"[A-Za-z]{4,}", tx):
             pmk, pend = mk, pend + tx; continue
         if pmk is not None and mk is None and SQ.search(tx):
@@ -229,21 +232,45 @@ def side_from_text(text):
     if not m: return None
     return "b" if m.group(2) == "..." else "w"
 
-def resolve(fen, text, glyphmap=None):
-    b0 = board_from_fen(fen); white0 = fen.split()[1] == "w"
-    t = strip_variations(normalize(text))
-    toks = merge_glyphs(tokens(t))
-    glyphmap = glyphmap or {}
-    memo = {}
+def split_groups(text):
+    """Découpe le texte en parties de premier niveau : ('t', texte, None) ou ('v', contenu, '[' ou '(')."""
+    parts, depth, buf, opener = [], 0, "", None
+    for ch in text:
+        if ch in "[(":
+            if depth == 0:
+                parts.append(("t", buf, None)); buf = ""; opener = ch
+            else: buf += ch
+            depth += 1
+        elif ch in "])":
+            if depth == 0: continue                      # fermeture orpheline (OCR)
+            depth -= 1
+            if depth == 0: parts.append(("v", buf, opener)); buf = ""
+            else: buf += ch
+        else: buf += ch
+    parts.append(("v", buf, opener) if depth > 0 else ("t", buf, None))
+    return parts
+
+def _build_tokens(text):
+    """Jetons de la ligne principale ; chaque groupe [..] devient une sentinelle '\\0V<i>'."""
+    toks, groups = [], []
+    for kind, content, opener in split_groups(normalize(text)):
+        if kind == "t": toks += tokens(content)
+        else:
+            groups.append((content, opener)); toks.append((None, f"\0V{len(groups) - 1}"))
+    return merge_glyphs(toks), groups
+
+def _run(b0, white0, toks, glyphmap, prev_ok0=False):
+    """Résout la suite de coups ; renvoie ([(san, pièce, glyphe, unique, index_jeton)], arrêt)."""
     def go(i, b, white, prev_ok):
         while i < len(toks):
             mk, tx = toks[i]
+            if tx.startswith("\0"): i += 1; continue        # groupe entre crochets : traité à part
             a = analyse(tx)
             if a is None:
                 fb = fallback(b, white, tx) if (mk is not None or prev_ok) else None
                 if fb is None: prev_ok = False; i += 1; continue
                 rest, stop = go(i + 1, apply(b, fb), not white, True)
-                return [(san(b, fb, white), b[fb[0]].upper(), "", True)] + rest, stop
+                return [(san(b, fb, white), b[fb[0]].upper(), "", True, i)] + rest, stop
             if mk is None and not prev_ok: i += 1; continue
             c = candidates(b, white, a)
             if not c:
@@ -254,21 +281,77 @@ def resolve(fen, text, glyphmap=None):
                 if pref: c = pref + [m for m in c if m not in pref]
             best = None
             for mv in (c if len(c) <= 4 else c[:4]):
-                key = (i, tuple(mv))
                 rest, stop = go(i + 1, apply(b, mv), not white, True)
-                cand = ([(san(b, mv, white), b[mv[0]].upper() if not a["pawnish"] else "P", a["glyph"], len(c) == 1)] + rest, stop)
+                cand = ([(san(b, mv, white), b[mv[0]].upper() if not a["pawnish"] else "P", a["glyph"], len(c) == 1, i)] + rest, stop)
                 score = (cand[1] is None, len(cand[0]))
                 if best is None or score > best[0]: best = (score, cand)
                 if len(c) == 1: break
             return best[1]
         return [], None
-    plies, stop = go(0, b0, white0, False)
-    b, white = b0, white0
-    for p in plies:   # rejoue pour l'état final
-        for m in legal(b, white):
-            if san(b, m, white) == p[0]: b = apply(b, m); white = not white; break
-    amb = any(not p[3] for p in plies)
-    return plies, amb, stop, b, white
+    return go(0, b0, white0, prev_ok0)
+
+def _replay(b0, white0, plies):
+    states = [(b0, white0)]; b, w = b0, white0
+    for p in plies:
+        for m in legal(b, w):
+            if san(b, m, w) == p[0]: b = apply(b, m); w = not w; break
+        states.append((b, w))
+    return states
+
+def resolve(fen, text, glyphmap=None):
+    """Ligne principale seule (variantes entre crochets ignorées)."""
+    b0 = board_from_fen(fen); white0 = fen.split()[1] == "w"
+    toks, _ = _build_tokens(text)
+    plies, stop = _run(b0, white0, toks, glyphmap or {})
+    b, white = _replay(b0, white0, plies)[-1]
+    return plies, any(not p[3] for p in plies), stop, b, white
+
+def line_with_variations(b0, white0, text, glyphmap, first_free=False, depth=0):
+    """Ligne + variantes entre crochets : (plies, [(k, (plies, alts, stop))], stop).
+    Une variante remplace le coup k (elle part de la position AVANT ce coup)."""
+    toks, groups = _build_tokens(text)
+    plies, stop = _run(b0, white0, toks, glyphmap, first_free)
+    alts = []
+    if depth < 3 and groups:
+        states = _replay(b0, white0, plies)
+        for gi, (content, opener) in enumerate(groups):
+            pos = next(j for j, (_, tx) in enumerate(toks) if tx == f"\0V{gi}") if any(tx == f"\0V{gi}" for _, tx in toks) else None
+            if pos is None: continue
+            ks = [k for k, p in enumerate(plies) if p[4] < pos]
+            if not ks: continue
+            for piece in content.split(";"):             # plusieurs variantes dans un même crochet
+                k = ks[-1]; sd = side_from_text(piece)
+                if sd and (states[k][1] != (sd == "w")):
+                    if k >= 1 and states[k - 1][1] == (sd == "w"): k -= 1
+                    else: continue
+                alt = line_with_variations(states[k][0], states[k][1], piece, glyphmap, opener == "[", depth + 1)
+                if alt[0]: alts.append((k, alt))
+    return plies, alts, stop
+
+def build_tree(plies, alts):
+    """Arbre {san, next:[...]} : ligne principale d'abord, puis les variantes (ordre du livre)."""
+    root = {"next": []}
+    def insert(sans):
+        node = root
+        for s_ in sans:
+            kid = next((c for c in node["next"] if c["san"] == s_), None)
+            if kid is None: kid = {"san": s_, "next": []}; node["next"].append(kid)
+            node = kid
+    def walk(pl, al, prefix):
+        sans = [p[0] for p in pl]; insert(prefix + sans)
+        for k, (pl2, al2, _) in al: walk(pl2, al2, prefix + sans[:k])
+    walk(plies, alts, [])
+    return root["next"]
+
+def tree_lines(tree, black_first):
+    out = []
+    def dfs(nodes, path):
+        for n in nodes:
+            p = path + [n["san"]]
+            if n["next"]: dfs(n["next"], p)
+            else: out.append(format_line(p, black_first))
+    dfs(tree, [])
+    return out
 
 
 # ------------------------------------------------------------------ extraction du texte
@@ -330,7 +413,8 @@ def solve_all(problems, entries):
     votes = collections.defaultdict(collections.Counter)
     for x in problems:
         plies, amb, stop, _, _ = resolve(x["fen"], entries.get(x["number"], ""))
-        for san_, pc, gl, uniq in plies:
+        for p in plies:
+            san_, pc, gl, uniq = p[:4]
             if uniq and pc != "P" and gl: votes[gl][pc] += 1
     gm = {g: c.most_common(1)[0][0] for g, c in votes.items()
           if sum(c.values()) >= 2 and c.most_common(1)[0][1] / sum(c.values()) >= 0.9}
@@ -338,10 +422,16 @@ def solve_all(problems, entries):
         n = x["number"]; raw = entries.get(n, "")
         x["solution_raw"] = clean_raw(raw)
         if 187 <= n <= 216:        # « The missing piece » : le diagramme n'a pas la pièce à ajouter
-            x.update(solution_san=None, solution_plies=[], solution_status="missing_piece"); continue
-        plies, amb, stop, b, w = resolve(x["fen"], raw, gm)
+            x.update(solution_san=None, solution_plies=[], solution_status="missing_piece", solution_tree=[], solution_lines=[], solution_variations=0); continue
+        b0 = board_from_fen(x["fen"]); w0 = x["fen"].split()[1] == "w"
+        plies, alts, stop = line_with_variations(b0, w0, raw, gm)
+        amb = any(not p[3] for p in plies)
         sp = [p[0] for p in plies]
         x["solution_plies"] = sp
         x["solution_san"] = format_line(sp, x["fen"].split()[1] == "b") if sp else None
         x["solution_status"] = ("unparsed" if not sp else "partial" if stop else "ambiguous" if amb else "ok")
+        tree = build_tree(plies, alts) if sp else []
+        x["solution_tree"] = tree
+        x["solution_lines"] = tree_lines(tree, x["fen"].split()[1] == "b") if tree else []
+        x["solution_variations"] = max(0, len(x["solution_lines"]) - 1)
     return problems

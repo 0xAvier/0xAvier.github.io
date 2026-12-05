@@ -6,7 +6,7 @@ python parse_book.py LIVRE.pdf -o all_problems.json          # pages 6-105 + sol
 python parse_book.py LIVRE.pdf -o test.json --pages 10-11    # test rapide
 ```
 Champs ajoutés par `solutions.py` : `solution_raw`, `solution_san` (ex. `1.Re8+ Qxe8 2.Qxf6#`),
-`solution_plies`, `solution_status` (`ok`, `ambiguous`, `partial`, `unparsed`, `missing_piece`).
+`solution_plies`, `solution_status`, `solution_tree`, `solution_lines`, `solution_variations` (`ok`, `ambiguous`, `partial`, `unparsed`, `missing_piece`).
 Les figurines du PDF sont illisibles ; la pièce jouée est retrouvée avec un petit moteur d'échecs
 appliqué au FEN. Le trait du FEN est corrigé d'après la solution (« 1... » = aux noirs).
 
@@ -43,3 +43,9 @@ Notes
 - `piece_model.joblib` : classifieur de cases entraîné sur ce livre (ne marche pas pour d'autres polices).
 - `overrides.json` : 8 FEN et quelques titres à figurines (♖♘♗♕) saisis à la main ; pris en compte automatiquement.
 - Pour relire en priorité : les `fen_min_confidence` les plus bas.
+
+## Variantes (coups entre crochets)
+`solution_tree` : arbre de toutes les lignes du livre, `[{"san": "Qh6", "next": [{"san": "Bxh6", "next": [...]}, {"san": "Bxd4", "next": [...]}]}]`
+(ligne principale en premier, puis les variantes dans l'ordre du texte).
+`solution_lines` : les mêmes lignes à plat (`"1.Qh6 Bxd4 2.Ne7+ Kh8 3.Qxf8#"`), `solution_variations` : nombre de lignes en plus de la principale.
+Une variante remplace le coup qui précède le crochet ; plusieurs variantes séparées par `;` dans un même crochet sont toutes lues.

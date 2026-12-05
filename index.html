@@ -56,7 +56,7 @@
 <!-- ============ SESSION ============ -->
 <main id="train" class="view" hidden>
   <div id="boardWrap">
-    <div id="board"><div id="promo"></div></div>
+    <div id="board"><div id="promo"></div><div id="varNote" hidden></div></div>
     <div class="row between" style="margin-top:10px">
       <span id="turn" class="muted"></span>
       <label class="switch muted"><input type="checkbox" id="swFlip"> Retourner</label>
@@ -78,6 +78,7 @@
       <label class="switch"><input type="checkbox" id="swInfo"> Afficher n°, thème, nom</label>
       <label class="switch"><input type="checkbox" id="swAuto"> Suivant auto si trouvé</label>
     </div>
+    <label class="switch"><input type="checkbox" id="swVar"> Jouer toutes les variantes (embranchements)</label>
     <div id="info"></div>
     <div id="msg"></div>
     <div class="row">

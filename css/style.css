@@ -95,3 +95,11 @@ label.block input[type=text]{width:100%}
 .themes .only{margin-left:auto;font-size:11px;font-weight:400}
 .count{font-weight:600;color:var(--text)}
 @media (max-width:900px){ :root{--bw:min(96vw,640px)} #train{justify-content:center} aside{max-width:640px} }
+
+/* message d'embranchement (variantes) */
+#varNote{position:absolute;inset:0;z-index:8;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+  background:rgba(20,30,60,.72);color:#fff;text-align:center;padding:24px;cursor:pointer}
+#varNote[hidden]{display:none}
+#varNote .vt{font-size:calc(var(--bw) / 8 * .30);font-weight:700;letter-spacing:.02em;text-transform:uppercase;opacity:.85}
+#varNote .vm{font-size:calc(var(--bw) / 8 * .52);font-weight:800;line-height:1.15;background:#2f6fdb;border-radius:12px;padding:.35em .7em;box-shadow:0 4px 18px rgba(0,0,0,.45)}
+#varNote .vs{font-size:calc(var(--bw) / 8 * .26);opacity:.9}
