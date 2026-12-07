@@ -282,7 +282,7 @@ def _run(b0, white0, toks, glyphmap, prev_ok0=False):
                 fb = fallback(b, white, tx) if (mk is not None or prev_ok) else None
                 if fb is None: prev_ok = False; i += 1; continue
                 rest, stop = go(i + 1, apply(b, fb), not white, True)
-                return [(san(b, fb, white), b[fb[0]].upper(), "", True, i)] + rest, stop
+                return [(san(b, fb, white), b[fb[0]].upper(), "", True, i, [])] + rest, stop
             if mk is None and not prev_ok: i += 1; continue
             c = candidates(b, white, a)
             if not c:
@@ -291,14 +291,19 @@ def _run(b0, white0, toks, glyphmap, prev_ok0=False):
             if len(c) > 1 and a["glyph"] in glyphmap:
                 pref = [m for m in c if b[m[0]].upper() == glyphmap[a["glyph"]]]
                 if pref: c = pref + [m for m in c if m not in pref]
-            best = None
+            by_map = len(c) > 1 and a["glyph"] in glyphmap and any(b[m[0]].upper() == glyphmap[a["glyph"]] for m in c)
+            results = []
             for mv in (c if len(c) <= 4 else c[:4]):
                 rest, stop = go(i + 1, apply(b, mv), not white, True)
-                cand = ([(san(b, mv, white), b[mv[0]].upper() if not a["pawnish"] else "P", a["glyph"], len(c) == 1, i)] + rest, stop)
-                score = (cand[1] is None, len(cand[0]))
-                if best is None or score > best[0]: best = (score, cand)
+                results.append(((stop is None, len(rest)), mv, rest, stop))
                 if len(c) == 1: break
-            return best[1]
+            top = max(r[0] for r in results)
+            tied = [r for r in results if r[0] == top]
+            _, mv, rest, stop = tied[0]
+            # coup unique, ou départagé par le glyphe appris, ou par la suite de la ligne (les autres pièces ne mènent nulle part)
+            uniq = len(c) == 1 or by_map or len(tied) == 1
+            alts = [] if uniq else [san(b, r[1], white) for r in tied[1:]]
+            return [(san(b, mv, white), b[mv[0]].upper() if not a["pawnish"] else "P", a["glyph"], uniq, i, alts)] + rest, stop
         return [], None
     return go(0, b0, white0, prev_ok0)
 
@@ -402,17 +407,21 @@ def line_with_variations(b0, white0, text, glyphmap, first_free=False, depth=0):
     return _as_tuple(main)
 
 def build_tree(plies, alts):
-    """Arbre {san, next:[...]} : ligne principale d'abord, puis les variantes (ordre du livre)."""
+    """Arbre {san, next:[...], alt:[...]} : ligne principale d'abord, puis les variantes (ordre du livre).
+    `alt` (facultatif) = autres coups réellement compatibles avec le texte quand le symbole de pièce du PDF
+    ne permet pas de trancher (ex. fou ou tour vers la même case) ; le site les accepte pour ce coup seulement."""
     root = {"next": []}
-    def insert(sans):
+    def insert(pairs):
         node = root
-        for s_ in sans:
+        for s_, al in pairs:
             kid = next((c for c in node["next"] if c["san"] == s_), None)
             if kid is None: kid = {"san": s_, "next": []}; node["next"].append(kid)
+            if al and not kid.get("alt"): kid["alt"] = list(al)
             node = kid
     def walk(pl, al, prefix):
-        sans = [p[0] for p in pl]; insert(prefix + sans)
-        for k, (pl2, al2, _) in al: walk(pl2, al2, prefix + sans[:k])
+        pairs = [(p[0], p[5] if len(p) > 5 else []) for p in pl]
+        insert(prefix + pairs)
+        for k, (pl2, al2, _) in al: walk(pl2, al2, prefix + pairs[:k])
     walk(plies, alts, [])
     return root["next"]
 

@@ -1,6 +1,10 @@
 /* Moteur de règles : coups légaux, échec, mat, SAN, recherche de mat. Sans roque ni prise en passant
    (les FEN du livre n'en contiennent pas). */
 const FILES = "abcdefgh";
+/* Coups spéciaux (roque, prise en passant) : activés seulement pour les problèmes dont la solution en contient
+   (les FEN du livre n'indiquent ni droits de roque ni case en passant). */
+let SPECIAL = false, EP_SQ = null;
+function setSpecial(on, ep) { SPECIAL = !!on; EP_SQ = on && ep != null ? ep : null; }
 const sqName = i => FILES[i % 8] + (8 - (i >> 3));
 const KN = [[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]];
 const KG = [[1,1],[1,0],[1,-1],[0,1],[0,-1],[-1,1],[-1,0],[-1,-1]];
@@ -43,6 +47,7 @@ function pseudo(b, white){
         for(const dc of [-1,1]) if(c+dc>=0&&c+dc<8){
           const to=rr*8+c+dc,q=b[to];
           if(q!=="."&&isWhite(q)!==white){ if(rr===last) for(const pr of "QRBN") out.push({f:i,t:to,pr}); else out.push({f:i,t:to,pr:null}); }
+          else if(SPECIAL && q==="." && EP_SQ===to) out.push({f:i,t:to,pr:null,ep:true});
         }
       }
     } else if(t==="N"||t==="K"){
@@ -61,20 +66,33 @@ function pseudo(b, white){
       }
     }
   }
+  if(SPECIAL){
+    const base=white?56:0, K=white?"K":"k", R=white?"R":"r";
+    if(b[base+4]===K && !attacked(b,base+4,!white)){
+      if(b[base+7]===R && b[base+5]==="." && b[base+6]==="." && !attacked(b,base+5,!white) && !attacked(b,base+6,!white))
+        out.push({f:base+4,t:base+6,pr:null,castle:"K"});
+      if(b[base]===R && b[base+1]==="." && b[base+2]==="." && b[base+3]==="." && !attacked(b,base+3,!white) && !attacked(b,base+2,!white))
+        out.push({f:base+4,t:base+2,pr:null,castle:"Q"});
+    }
+  }
   return out;
 }
 function applyMove(b, m){
   const nb=b.slice(), p=nb[m.f]; nb[m.f]=".";
-  nb[m.t] = m.pr ? (isWhite(p)?m.pr:m.pr.toLowerCase()) : p; return nb;
+  nb[m.t] = m.pr ? (isWhite(p)?m.pr:m.pr.toLowerCase()) : p;
+  if(m.castle){ const base=m.f-4; if(m.castle==="K"){ nb[base+5]=nb[base+7]; nb[base+7]="."; } else { nb[base+3]=nb[base]; nb[base]="."; } }
+  if(m.ep) nb[(m.f>>3)*8+(m.t&7)]=".";
+  return nb;
 }
 function kingSq(b, white){ return b.indexOf(white?"K":"k"); }
 function inCheck(b, white){ const k=kingSq(b,white); return k>=0 && attacked(b,k,!white); }
 function legalMoves(b, white){ return pseudo(b,white).filter(m=>!inCheck(applyMove(b,m),white)); }
 function isMated(b, white){ return inCheck(b,white) && legalMoves(b,white).length===0; }
 function sanOf(b, m, white){
-  const p=b[m.f].toUpperCase(), cap=b[m.t]!==".";
+  const p=b[m.f].toUpperCase(), cap=b[m.t]!=="."||!!m.ep;
   let s;
-  if(p==="P") s=(cap?FILES[m.f&7]+"x":"")+sqName(m.t)+(m.pr?"="+m.pr:"");
+  if(m.castle) s = m.castle==="K" ? "O-O" : "O-O-O";
+  else if(p==="P") s=(cap?FILES[m.f&7]+"x":"")+sqName(m.t)+(m.pr?"="+m.pr:"");
   else {
     const others=legalMoves(b,white).filter(o=>o.t===m.t&&b[o.f]===b[m.f]&&o.f!==m.f);
     let dis="";
@@ -92,7 +110,17 @@ function sanOf(b, m, white){
 const stripSan = s => s.replace(/[+#!?]/g,"");
 function moveFromSan(b, white, san){
   const target=stripSan(san);
-  return legalMoves(b,white).find(m=>stripSan(sanOf(b,m,white))===target) || null;
+  const found = legalMoves(b,white).find(m=>stripSan(sanOf(b,m,white))===target);
+  if(found) return found;
+  const ep = target.match(/^([a-h])x([a-h])([1-8])$/);          // prise en passant citée par le livre
+  if(ep){
+    const t=(8-+ep[3])*8+FILES.indexOf(ep[2]), row=white?3:4, f=row*8+FILES.indexOf(ep[1]);
+    if(b[t]==="." && b[f]===(white?"P":"p") && b[row*8+(t&7)]===(white?"p":"P") && ((t>>3)===(white?2:5))){
+      const m={f,t,pr:null,ep:true};
+      if(!inCheck(applyMove(b,m),white)) return m;
+    }
+  }
+  return null;
 }
 /* Y a-t-il un mat forcé en n coups pour le camp 'white' (au trait) ? */
 function mateIn(b, white, n){

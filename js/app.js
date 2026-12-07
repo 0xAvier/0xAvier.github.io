@@ -323,10 +323,13 @@ function buildNodes(b, w, arr) {
   const out = [];
   for (const n of arr || []) {
     const m = moveFromSan(b, w, n.san); if (!m) continue;
-    out.push({ m, san: n.san, kids: buildNodes(applyMove(b, m), !w, n.next) });
+    const alts = (n.alt || []).map(a => moveFromSan(b, w, a)).filter(Boolean);     // coups indécidables à la lecture du PDF
+    out.push({ m, san: n.san, alts, kids: buildNodes(applyMove(b, m), !w, n.next) });
   }
   return out;
 }
+const usesSpecial = x => (x.plies || []).some(p => p.startsWith("O-O")) ||
+  (function walk(n) { return (n || []).some(k => k.ep || k.san.startsWith("O-O") || walk(k.next)); })(x.tree);
 // embranchement = plusieurs réponses adverses possibles à un coup de l'utilisateur
 const hasBranch = userNodes => userNodes.some(u => u.kids.length > 1 || u.kids.some(d => hasBranch(d.kids)));
 const sameMv = (a, b) => a.f === b.f && a.t === b.t && a.pr === b.pr;
@@ -519,6 +522,7 @@ function openProblem(x, fromHistory) {
   timers.forEach(clearTimeout); timers = [];
   if (!fromHistory && st && st.x) hist.push(st.x.number);
   const board = boardFromFen(x.fen), white = x.fen.split(/\s+/)[1] !== "b";
+  const special = usesSpecial(x); setSpecial(special, null);
   // Recherche de mat uniquement si le THÈME annonce un mat en 1 ou 2 coups (jamais déduit de la longueur
   // de la ligne du livre : une variante de défense peut être plus longue que la ligne principale).
   let n = null;
@@ -529,9 +533,10 @@ function openProblem(x, fromHistory) {
     for (const s of x.plies) { const m = moveFromSan(b, w, s); if (!m) break; book.push(m); b = applyMove(b, m); w = !w; } }
   const mode = (n && x.status !== "missing_piece") ? "mate" : (book.length ? "book" : "free");
   const rootKids = x.tree ? buildNodes(board, white, x.tree) : [];
+  const bookAlt = []; for (let nd = rootKids[0]; nd; nd = nd.kids[0]) bookAlt.push(nd.alts || []);
   const useTree = !!S.cfg.playVariations && mode !== "free" && hasBranch(rootKids);
-  st = { x, board, mover: white, n, mode, book, idx: 0, cursor: board.slice(), turn: white, sel: null, last: null, mark: null,
-         cur: { kids: rootKids }, pending: [], useTree, varWait: null,
+  st = { x, board, mover: white, n, mode, book, bookAlt, idx: 0, cursor: board.slice(), turn: white, sel: null, last: null, mark: null,
+         cur: { kids: rootKids }, pending: [], useTree, varWait: null, special, ep: null,
          state: "play", history: [{ b: board.slice(), w: white, idx: 0 }], busy: false, recorded: false, owns: false, tries: [] };
   R().last = x.number; saveSession();
   $("swInfo").checked = !S.cfg.hideInfo;
@@ -554,6 +559,7 @@ function triesHTML(t) {
 }
 
 function render() {
+  setSpecial(st.special, st.ep);
   const bd = $("board"), b = st.cursor, flipped = (!st.mover) !== $("swFlip").checked;
   bd.querySelectorAll(".sq").forEach(e => e.remove());
   const chkSq = inCheck(b, st.turn) ? kingSq(b, st.turn) : -1;
@@ -594,12 +600,17 @@ function askPromotion(cands) {
     pr.appendChild(btn);
   }
 }
-function pushState(m) { st.cursor = applyMove(st.cursor, m); st.turn = !st.turn; st.last = m; st.sel = null; }
+function pushState(m) {
+  const pawn = st.cursor[m.f].toUpperCase() === "P";
+  st.ep = (st.special && pawn && Math.abs((m.t >> 3) - (m.f >> 3)) === 2) ? (m.f + m.t) / 2 : null;
+  st.cursor = applyMove(st.cursor, m); st.turn = !st.turn; st.last = m; st.sel = null;
+  setSpecial(st.special, st.ep);
+}
 function stepsLeft() { return st.n - Math.floor(st.idx / 2); }
 
 function playUser(m) {
   const san = sanOf(st.cursor, m, st.turn);
-  st.history.push({ b: st.cursor.slice(), w: st.turn, idx: st.idx, user: true, cur: st.cur, pending: st.pending, last: st.last });
+  st.history.push({ b: st.cursor.slice(), w: st.turn, idx: st.idx, user: true, cur: st.cur, pending: st.pending, last: st.last, ep: st.ep });
   pushState(m);
   const mated = isMated(st.cursor, st.turn);
   let correct = false, finished = false;
@@ -613,7 +624,7 @@ function playUser(m) {
     }
   } else {
     const bm = st.book[st.idx];
-    if (bm) correct = (bm.f === m.f && bm.t === m.t && bm.pr === m.pr) || (st.x.status === "ambiguous" && bm.t === m.t && bm.pr === m.pr);
+    if (bm) correct = sameMv(bm, m) || (st.bookAlt[st.idx] || []).some(a => sameMv(a, m));
     if (correct && (mated || st.idx + 1 >= st.book.length)) finished = true;
   }
   st.tries.push({ san, ok: correct ? 1 : 0 });
@@ -636,7 +647,7 @@ function playUser(m) {
 }
 /* ---------- mode « toutes les variantes » ---------- */
 function playUserTree(m, san, mated) {
-  const kid = st.cur ? st.cur.kids.find(k => sameMv(k.m, m) || (st.x.status === "ambiguous" && k.m.t === m.t && k.m.pr === m.pr)) : null;
+  const kid = st.cur ? st.cur.kids.find(k => sameMv(k.m, m) || (k.alts || []).some(a => sameMv(a, m))) : null;
   let correct = false, finished = false;
   if (st.mode === "mate") {
     if (mated) { correct = true; finished = true; }
@@ -662,7 +673,7 @@ function playUserTree(m, san, mated) {
     }
     const first = replies[0];
     if (replies.length > 1)                                // embranchement : on mémorise les autres réponses
-      st.pending = [...st.pending, { board: st.cursor.slice(), turn: st.turn, idx: st.idx, node: kid, userMove: st.last, rest: replies.slice(1) }];
+      st.pending = [...st.pending, { board: st.cursor.slice(), turn: st.turn, idx: st.idx, node: kid, userMove: st.last, ep: st.ep, rest: replies.slice(1) }];
     st.idx += 2; st.busy = false; st.mark = null;
     pushState(first.m); st.cur = first; render();
     setMsg("Bien joué !", replies.length > 1 ? `Continue. (${replies.length - 1} autre(s) réponse(s) possible(s) à explorer ensuite)` : "Continue.", "ok");
@@ -673,7 +684,7 @@ function lineDone() {                 // fin d'une ligne : retour au dernier emb
   if (!st.pending.length) return success(false);
   const p = st.pending[st.pending.length - 1], alt = p.rest[0];
   st.pending = p.rest.length > 1 ? [...st.pending.slice(0, -1), { ...p, rest: p.rest.slice(1) }] : st.pending.slice(0, -1);
-  st.cursor = p.board.slice(); st.turn = p.turn; st.idx = p.idx; st.last = p.userMove; st.cur = p.node;
+  st.cursor = p.board.slice(); st.turn = p.turn; st.idx = p.idx; st.last = p.userMove; st.cur = p.node; st.ep = p.ep ?? null; setSpecial(st.special, st.ep);
   st.sel = null; st.mark = null; st.state = "play"; st.busy = true;
   st.varWait = { alt, at: Date.now() + 250 };
   render();
@@ -718,7 +729,7 @@ function retry() {
   }
   const h = st.history; let e = null;
   while (h.length > 1) { const t = h.pop(); if (t.user) { e = t; break; } }
-  if (e) { st.cursor = e.b; st.turn = e.w; st.idx = e.idx; st.last = e.last || null; if (e.cur) st.cur = e.cur; if (e.pending) st.pending = e.pending; }
+  if (e) { st.cursor = e.b; st.turn = e.w; st.idx = e.idx; st.last = e.last || null; if (e.cur) st.cur = e.cur; if (e.pending) st.pending = e.pending; st.ep = e.ep ?? null; setSpecial(st.special, st.ep); }
   st.sel = null; st.mark = null; st.state = "play"; st.busy = false; render();
   setMsg(st.turn ? "Aux blancs de jouer" : "Aux noirs de jouer", "Réessaie !", "");
   $("btnRetry").disabled = true;
@@ -742,7 +753,7 @@ async function showSolution() {
     }
     line = out.map((s, i) => (i % 2 === 0 ? `${i / 2 + 1}.` : "") + s).join(" ");
   }
-  const hint = x.status === "ambiguous" ? "Certaines pièces ont été déduites automatiquement (symboles du PDF illisibles)."
+  const hint = x.status === "ambiguous" ? "Pour certains coups, le symbole de la pièce est illisible dans le PDF : une pièce a été choisie, les autres coups possibles vers cette case sont aussi acceptés."
              : x.status === "partial" ? "Solution partielle : la lecture du texte s'arrête avant la fin." : "";
   const box = $("solBox"); box.hidden = false;
   const tried = st.tries.length ? `<div>Ton essai : <span class="try">${triesHTML(st.tries)}</span></div>` : "";
@@ -750,7 +761,7 @@ async function showSolution() {
   const varHtml = others.length ? `<div style="margin-top:6px">Variantes :<br>${others.map(esc).join("<br>")}</div>` : "";
   box.innerHTML = tried + (line ? `<div>Solution : ${esc(line)}</div>${varHtml}<small>${esc(hint)}</small>` : '<span style="font-family:system-ui">Aucune ligne exploitable. Voir le texte brut ci-dessous.</span>');
   if (x.raw) { $("rawBox").hidden = false; $("rawTxt").textContent = x.raw; } else $("rawBox").hidden = true;
-  st.cursor = st.board.slice(); st.turn = st.mover; st.last = null; st.sel = null; st.mark = null; st.state = "solution"; st.busy = true; render();
+  st.cursor = st.board.slice(); st.turn = st.mover; st.last = null; st.sel = null; st.mark = null; st.ep = null; setSpecial(st.special, null); st.state = "solution"; st.busy = true; render();
   let t = 300;
   (moves || []).forEach(m => { timers.push(setTimeout(() => { pushState(m); render(); }, t)); t += 850; });
   timers.push(setTimeout(() => { st.busy = false; }, t));

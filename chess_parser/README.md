@@ -49,3 +49,14 @@ Notes
 (ligne principale en premier, puis les variantes dans l'ordre du texte).
 `solution_lines` : les mêmes lignes à plat (`"1.Qh6 Bxd4 2.Ne7+ Kh8 3.Qxf8#"`), `solution_variations` : nombre de lignes en plus de la principale.
 Une variante remplace le coup qui précède le crochet ; plusieurs variantes séparées par `;` dans un même crochet sont toutes lues.
+
+
+## Livre 2 : « 1001 Chess Exercises for Club Players » (EPUB)
+```bash
+python parse_epub.py LIVRE.epub -o all_problems_club_players.json
+```
+- `parse_epub.py` : lit l'EPUB (exercices, légendes, diagrammes, solutions) et produit les 1001 exercices, même ceux dont la solution n'est pas exploitable.
+- `epub_solutions.py` : lecture des solutions (figurines Unicode) -> arbre de variantes, vérifié coup par coup avec un moteur d'échecs. Gère le roque et la prise en passant.
+- `piece_model_epub.joblib` : classifieur des 64 cases des diagrammes de ce livre.
+- `all_problems_club_players.json` : résultat (mêmes champs que le livre 1 ; `name` = légende du diagramme, `theme` = chapitre).
+Le trait vient du petit carré sous le diagramme (creux = blancs) et est confirmé par la notation de la solution ; le numéro de coup réel du livre est reporté dans le FEN.
