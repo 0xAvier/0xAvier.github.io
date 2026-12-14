@@ -20,10 +20,13 @@ let hist = [];            // numéros déjà affichés (bouton « Précédent »
 let timers = [];
 let poolCache = null, incCache = null;
 let revTab = "failed";
+let FLAGS = {}, FLAGS_NEW = {};      // problèmes signalés (série de la session / série du formulaire de création)
+const loadFlags = async id => ((await DB.get("meta", "flags:" + id)) || {}).flags || {};
 
 /* Réglages d'une session. Les problèmes « inclus » = séries filtrées par plage, exclusions et thèmes cochés. */
 const DEFAULT_CFG = () => ({ from: null, to: null, exclNums: [], exclText: "", exclude: [],
-                             order: "seq", includeNoSol: false, hideInfo: true, showTargets: true, playVariations: false });
+                             order: "seq", includeNoSol: false, hideInfo: true, showTargets: true, playVariations: false,
+                             useStockfish: false, sfTime: 1500, sfTol: 40, excludeFlagged: false });
 const MAIN = () => ({ id: "main", name: "Run principal", kind: "main", state: {}, log: [], last: null, created: Date.now() });
 
 /* ================= utilitaires ================= */
@@ -50,7 +53,7 @@ function normalize(data) {
   });
   return out;
 }
-const usable = x => ["ok", "ambiguous", "partial"].includes(x.status) || /Mate in (one|two|1|2)\b/i.test(x.theme);
+const usable = x => ["ok", "ambiguous", "partial", "edited"].includes(x.status) || /Mate in (one|two|1|2)\b/i.test(x.theme);
 function parseRanges(txt) {   // « 12, 40-55, 600 » -> [[12,12],[40,55],[600,600]]
   const out = [];
   for (const tok of String(txt || "").split(/[\s,;]+/).filter(Boolean)) {
@@ -61,8 +64,8 @@ function parseRanges(txt) {   // « 12, 40-55, 600 » -> [[12,12],[40,55],[600,6
   return { ranges: out };
 }
 const inRanges = (n, rs) => rs.some(([a, b]) => n >= a && n <= b);
-function includedProblems(book, cfg) {
-  return book.problems.filter(p =>
+function includedProblems(book, cfg, flags) {
+  return book.problems.filter(p => !(cfg.excludeFlagged && flags && flags[p.number]) &&
     !(cfg.from != null && p.number < cfg.from) && !(cfg.to != null && p.number > cfg.to) &&
     !inRanges(p.number, cfg.exclNums || []) && !cfg.exclude.includes(p.theme) && (cfg.includeNoSol || usable(p)))
     .sort((a, b) => a.number - b.number);
@@ -82,8 +85,16 @@ async function getBook(id) {
     if (l) book = { id, title: l.title, problems: normalize(l.data) };
   }
   if (!book) throw new Error("Série introuvable : elle a été retirée du site ou de ce navigateur.");
+  // corrections de solutions faites par l'utilisateur sur cette série
+  book.edits = ((await DB.get("meta", "edits:" + id)) || {}).edits || {};
+  const byN = new Map(book.problems.map(p => [p.number, p]));
+  for (const [n, e] of Object.entries(book.edits)) { const p = byN.get(+n); if (p) applyEdit(p, e); }
   bookCache[id] = book;
   return book;
+}
+function applyEdit(p, e) {
+  if (!p._orig) p._orig = { tree: p.tree, plies: p.plies, san: p.san, lines: p.lines, status: p.status };
+  p.tree = e.tree; p.plies = e.plies; p.san = e.san; p.lines = e.lines; p.status = "edited"; p.edited = true;
 }
 const allBooks = () => [...manifest.map(b => ({ ...b, local: false })), ...localBooks.map(b => ({ id: b.id, title: b.title, local: true, added: b.added, updated: b.updated }))];
 function themeCounts(book) {
@@ -111,6 +122,14 @@ function formHTML(p) {
     <label class="block">Retirer des numéros ou plages
       <input type="text" id="${p}ExclNums" placeholder="ex. 12, 40-55, 600"></label>
     <label class="switch"><input type="checkbox" id="${p}NoSol"> Inclure les problèmes sans solution exploitable</label>
+    <label class="switch"><input type="checkbox" id="${p}NoFlag"> Exclure les problèmes signalés ⚑</label>
+  </details>
+  <details class="sf">
+    <summary>Stockfish : vérifier les coups différents du livre</summary>
+    <label class="switch" style="margin-top:6px"><input type="checkbox" id="${p}SF"> Accepter un autre coup si Stockfish l'évalue aussi bien (et le signaler)</label>
+    <div class="row"><label>Analyse par coup (s) <input type="number" id="${p}SFt" min="0.5" max="15" step="0.5"></label>
+      <label>Tolérance (centipions) <input type="number" id="${p}SFtol" min="0" max="300" step="10"></label></div>
+    <div class="muted" id="${p}SFstat"></div>
   </details>`;
 }
 function fillForm(p, cfg, book) {
@@ -118,6 +137,8 @@ function fillForm(p, cfg, book) {
   $(p + "From").value = cfg.from ?? ""; $(p + "To").value = cfg.to ?? "";
   $(p + "ExclNums").value = cfg.exclText || ""; $(p + "Order").value = cfg.order;
   $(p + "HideInfo").checked = !!cfg.hideInfo; $(p + "Targets").checked = !!cfg.showTargets; $(p + "Var").checked = !!cfg.playVariations; $(p + "NoSol").checked = !!cfg.includeNoSol;
+  $(p + "NoFlag").checked = !!cfg.excludeFlagged; $(p + "SF").checked = !!cfg.useStockfish;
+  $(p + "SFt").value = (cfg.sfTime || 1500) / 1000; $(p + "SFtol").value = cfg.sfTol ?? 40; sfStatus(p);
   $(p + "Themes").innerHTML = [...counts].map(([t, n]) =>
     `<label class="muted"><input type="checkbox" value="${esc(t)}" ${cfg.exclude.includes(t) ? "" : "checked"}> ${esc(t)} (${n})
      <a href="#" class="only" data-p="${p}" data-only="${esc(t)}">seul</a></label>`).join("");
@@ -131,13 +152,25 @@ function readForm(p, silent) {
     from: num($(p + "From").value), to: num($(p + "To").value), exclNums: rg.ranges, exclText: $(p + "ExclNums").value.trim(),
     exclude: [...$(p + "Themes").querySelectorAll("input:not(:checked)")].map(i => i.value),
     order: $(p + "Order").value, includeNoSol: $(p + "NoSol").checked,
-    hideInfo: $(p + "HideInfo").checked, showTargets: $(p + "Targets").checked, playVariations: $(p + "Var").checked
+    hideInfo: $(p + "HideInfo").checked, showTargets: $(p + "Targets").checked, playVariations: $(p + "Var").checked,
+    excludeFlagged: $(p + "NoFlag").checked, useStockfish: $(p + "SF").checked,
+    sfTime: Math.max(500, Math.round((parseFloat($(p + "SFt").value) || 1.5) * 1000)), sfTol: Math.max(0, parseInt($(p + "SFtol").value, 10) || 0)
   };
 }
 function updCount(p, book) {
   const cfg = readForm(p, true);
-  $(p + "Count").textContent = cfg && book ? `— ${includedProblems(book, cfg).length} sur ${book.problems.length}` : "—";
+  $(p + "Count").textContent = cfg && book ? `— ${includedProblems(book, cfg, p === "s" ? FLAGS : FLAGS_NEW).length} sur ${book.problems.length}` : "—";
 }
+function sfStatus(p) {                   // état du moteur affiché dans le formulaire
+  const el = $(p + "SFstat"); if (!el) return;
+  el.textContent = $(p + "SF").checked ? `Moteur : ${SF.status}${SF.source ? " (" + SF.source + ")" : ""}` : "";
+}
+document.addEventListener("change", e => {
+  if (!/^[ns]SF$/.test(e.target.id)) return;
+  const p = e.target.id[0];
+  if (e.target.checked) { sfStatus(p); SF.ensure().then(() => sfStatus(p)).catch(err => { sfStatus(p); toast(err.message); }); }
+  else sfStatus(p);
+});
 document.addEventListener("click", e => {
   const a = e.target.closest("a[data-p]"); if (!a) return;
   e.preventDefault();
@@ -174,7 +207,7 @@ function sessionSummary(s) {          // toujours le run principal
 }
 async function refreshNewForm() {
   const id = $("newBook").value; if (!id) return;
-  try { NB = await getBook(id); fillForm("n", DEFAULT_CFG(), NB); }
+  try { NB = await getBook(id); FLAGS_NEW = await loadFlags(id); fillForm("n", DEFAULT_CFG(), NB); }
   catch (e) { toast(e.message); }
 }
 async function renderHome() {
@@ -262,7 +295,7 @@ $("books").addEventListener("click", async e => {
 $("btnCreate").onclick = async () => {
   const bookId = $("newBook").value; if (!bookId || !NB) return;
   const cfg = readForm("n"); if (!cfg) return;
-  if (!includedProblems(NB, cfg).length) return toast("Aucun problème inclus : coche au moins un thème.");
+  if (!includedProblems(NB, cfg, FLAGS_NEW).length) return toast("Aucun problème inclus : coche au moins un thème.");
   const name = $("newName").value.trim() || `${NB.title} – ${dshort()}`;
   const s = { id: uid(), name, bookId, bookTitle: NB.title, created: Date.now(), updated: Date.now(),
               cfg, autoNext: false, saved: [], runs: [MAIN()], cur: "main" };
@@ -324,18 +357,20 @@ function buildNodes(b, w, arr) {
   for (const n of arr || []) {
     const m = moveFromSan(b, w, n.san); if (!m) continue;
     const alts = (n.alt || []).map(a => moveFromSan(b, w, a)).filter(Boolean);     // coups indécidables à la lecture du PDF
-    out.push({ m, san: n.san, alts, kids: buildNodes(applyMove(b, m), !w, n.next) });
+    out.push({ m, san: n.san, alts, bad: !!n.bad, kids: buildNodes(applyMove(b, m), !w, n.next) });
   }
   return out;
 }
 const usesSpecial = x => (x.plies || []).some(p => p.startsWith("O-O")) ||
   (function walk(n) { return (n || []).some(k => k.ep || k.san.startsWith("O-O") || walk(k.next)); })(x.tree);
+// plusieurs coups acceptés au même endroit pour l'utilisateur (solutions alternatives de la série)
+const hasUserAlt = userNodes => userNodes.filter(u => !u.bad).length > 1 || userNodes.some(u => u.kids.some(d => hasUserAlt(d.kids)));
 // embranchement = plusieurs réponses adverses possibles à un coup de l'utilisateur
 const hasBranch = userNodes => userNodes.some(u => u.kids.length > 1 || u.kids.some(d => hasBranch(d.kids)));
 const sameMv = (a, b) => a.f === b.f && a.t === b.t && a.pr === b.pr;
 
 function resetCaches() { poolCache = null; incCache = null; }
-function incl_() { return incCache || (incCache = includedProblems(B, S.cfg)); }
+function incl_() { return incCache || (incCache = includedProblems(B, S.cfg, FLAGS)); }
 function runProblems(run) {            // problèmes d'un run
   if (run.kind === "main") return incl_();
   const m = byNum();
@@ -351,7 +386,7 @@ function seenIn(run) {                 // problèmes du run déjà joués (parmi
 async function openSession(id) {
   const s = sessions.find(x => x.id === id);
   try { B = await getBook(s.bookId); } catch (e) { return toast(e.message); }
-  S = s; hist = []; resetCaches(); st = null;
+  S = s; hist = []; resetCaches(); st = null; FLAGS = await loadFlags(s.bookId);
   $("home").hidden = true; $("train").hidden = false; $("btnHome").hidden = false;
   $("hdrSession").textContent = `${S.name} · ${B.title}`;
   $("swAuto").checked = !!S.autoNext; $("swVar").checked = !!S.cfg.playVariations; $("setName").value = S.name;
@@ -534,28 +569,30 @@ function openProblem(x, fromHistory) {
   const mode = (n && x.status !== "missing_piece") ? "mate" : (book.length ? "book" : "free");
   const rootKids = x.tree ? buildNodes(board, white, x.tree) : [];
   const bookAlt = []; for (let nd = rootKids[0]; nd; nd = nd.kids[0]) bookAlt.push(nd.alts || []);
-  const useTree = !!S.cfg.playVariations && mode !== "free" && hasBranch(rootKids);
+  const useTree = mode !== "free" && ((!!S.cfg.playVariations && hasBranch(rootKids)) || hasUserAlt(rootKids));
   st = { x, board, mover: white, n, mode, book, bookAlt, idx: 0, cursor: board.slice(), turn: white, sel: null, last: null, mark: null,
-         cur: { kids: rootKids }, pending: [], useTree, varWait: null, special, ep: null,
+         cur: { kids: rootKids }, pending: [], useTree, varWait: null, special, ep: null, sanPath: [], sfTok: 0,
          state: "play", history: [{ b: board.slice(), w: white, idx: 0 }], busy: false, recorded: false, owns: false, tries: [] };
   R().last = x.number; saveSession();
   $("swInfo").checked = !S.cfg.hideInfo;
   $("solBox").hidden = true; $("rawBox").hidden = true; $("btnRetry").disabled = true; $("varNote").hidden = true;
   $("lichess").href = "https://lichess.org/analysis/standard/" + x.fen.trim().replace(/\s+/g, "_");
+  $("altBox").hidden = true; updFlagBtn();
   render(); updateInfo(); refreshStats();
   if (mode === "free") setMsg("Pas de solution exploitable", "Je ne peux pas vérifier tes coups ici : joue librement, ouvre Lichess ou affiche le texte du livre.", "");
   else setMsg(white ? "Aux blancs de jouer" : "Aux noirs de jouer", "Trouve le meilleur coup.", "");
 }
 function updateInfo() {
-  const x = st.x;
-  $("info").innerHTML = $("swInfo").checked
+  const x = st.x, f = FLAGS[x.number];
+  $("info").innerHTML = ($("swInfo").checked
     ? `<span class="muted">n°</span> ${esc(x.number)} · <span class="muted">thème</span> ${esc(x.theme || "—")}<br><span class="muted">nom</span> ${esc(x.name || "—")}`
-    : '<span class="muted">(infos masquées)</span>';
+    : '<span class="muted">(infos masquées)</span>')
+    + (f ? `<span class="tag red" title="${esc(f.note || "")}">⚑ signalé</span>` : "") + (x.edited ? '<span class="tag blue">solution modifiée</span>' : "");
 }
 function setMsg(title, body, cls) { const m = $("msg"); m.className = cls || ""; m.innerHTML = `<b>${esc(title)}</b>${esc(body || "")}`; }
 function flash(c) { const b = $("board"); b.classList.remove("flash-ok", "flash-bad"); void b.offsetWidth; b.classList.add(c); }
 function triesHTML(t) {
-  return (t || []).map(e => `<span class="${e.ok ? "okm" : "ko"}">${esc(e.san)} ${e.ok ? "✓" : "✗"}</span>`).join(" · ");
+  return (t || []).map(e => `<span class="${e.ok === 2 ? "altm" : e.ok ? "okm" : "ko"}">${esc(e.san)} ${e.ok === 2 ? "≈" : e.ok ? "✓" : "✗"}</span>`).join(" · ");
 }
 
 function render() {
@@ -601,6 +638,7 @@ function askPromotion(cands) {
   }
 }
 function pushState(m) {
+  st.sanPath = [...st.sanPath, sanOf(st.cursor, m, st.turn)];
   const pawn = st.cursor[m.f].toUpperCase() === "P";
   st.ep = (st.special && pawn && Math.abs((m.t >> 3) - (m.f >> 3)) === 2) ? (m.f + m.t) / 2 : null;
   st.cursor = applyMove(st.cursor, m); st.turn = !st.turn; st.last = m; st.sel = null;
@@ -610,7 +648,7 @@ function stepsLeft() { return st.n - Math.floor(st.idx / 2); }
 
 function playUser(m) {
   const san = sanOf(st.cursor, m, st.turn);
-  st.history.push({ b: st.cursor.slice(), w: st.turn, idx: st.idx, user: true, cur: st.cur, pending: st.pending, last: st.last, ep: st.ep });
+  st.history.push({ b: st.cursor.slice(), w: st.turn, idx: st.idx, user: true, cur: st.cur, pending: st.pending, last: st.last, ep: st.ep, sp: st.sanPath });
   pushState(m);
   const mated = isMated(st.cursor, st.turn);
   let correct = false, finished = false;
@@ -630,7 +668,7 @@ function playUser(m) {
   st.tries.push({ san, ok: correct ? 1 : 0 });
   st.mark = { sq: m.t, ok: correct };                      // pastille ✓ / ✗ sur la case d'arrivée
   if (correct && finished) return success();
-  if (!correct) return failure(san);
+  if (!correct) return failureOrSF(m, san);
   syncTries(); render(); st.busy = true;
   timers.push(setTimeout(() => {
     let reply = null;
@@ -647,7 +685,8 @@ function playUser(m) {
 }
 /* ---------- mode « toutes les variantes » ---------- */
 function playUserTree(m, san, mated) {
-  const kid = st.cur ? st.cur.kids.find(k => sameMv(k.m, m) || (k.alts || []).some(a => sameMv(a, m))) : null;
+  // un coup annoté « ? » dans le livre (réfutation) n'est jamais une bonne réponse
+  const kid = st.cur ? st.cur.kids.find(k => !k.bad && (sameMv(k.m, m) || (k.alts || []).some(a => sameMv(a, m)))) : null;
   let correct = false, finished = false;
   if (st.mode === "mate") {
     if (mated) { correct = true; finished = true; }
@@ -662,7 +701,7 @@ function playUserTree(m, san, mated) {
   st.tries.push({ san, ok: correct ? 1 : 0 });
   st.mark = { sq: m.t, ok: correct };
   if (correct && finished) return lineDone();
-  if (!correct) return failure(san);
+  if (!correct) return failureOrSF(m, san);
   syncTries(); render(); st.busy = true;
   timers.push(setTimeout(() => {
     let replies = kid && kid.kids.length ? kid.kids : null;
@@ -672,8 +711,8 @@ function playUserTree(m, san, mated) {
       replies = [{ m: mv, san: sanOf(st.cursor, mv, st.turn), kids: [] }];
     }
     const first = replies[0];
-    if (replies.length > 1)                                // embranchement : on mémorise les autres réponses
-      st.pending = [...st.pending, { board: st.cursor.slice(), turn: st.turn, idx: st.idx, node: kid, userMove: st.last, ep: st.ep, rest: replies.slice(1) }];
+    if (replies.length > 1 && S.cfg.playVariations)        // embranchement : on mémorise les autres réponses
+      st.pending = [...st.pending, { board: st.cursor.slice(), turn: st.turn, idx: st.idx, node: kid, userMove: st.last, ep: st.ep, sp: st.sanPath, rest: replies.slice(1) }];
     st.idx += 2; st.busy = false; st.mark = null;
     pushState(first.m); st.cur = first; render();
     setMsg("Bien joué !", replies.length > 1 ? `Continue. (${replies.length - 1} autre(s) réponse(s) possible(s) à explorer ensuite)` : "Continue.", "ok");
@@ -684,7 +723,7 @@ function lineDone() {                 // fin d'une ligne : retour au dernier emb
   if (!st.pending.length) return success(false);
   const p = st.pending[st.pending.length - 1], alt = p.rest[0];
   st.pending = p.rest.length > 1 ? [...st.pending.slice(0, -1), { ...p, rest: p.rest.slice(1) }] : st.pending.slice(0, -1);
-  st.cursor = p.board.slice(); st.turn = p.turn; st.idx = p.idx; st.last = p.userMove; st.cur = p.node; st.ep = p.ep ?? null; setSpecial(st.special, st.ep);
+  st.cursor = p.board.slice(); st.turn = p.turn; st.idx = p.idx; st.last = p.userMove; st.cur = p.node; st.ep = p.ep ?? null; st.sanPath = p.sp || []; setSpecial(st.special, st.ep);
   st.sel = null; st.mark = null; st.state = "play"; st.busy = true;
   st.varWait = { alt, at: Date.now() + 250 };
   render();
@@ -709,11 +748,66 @@ document.addEventListener("click", e => { if (st && st.varWait) { e.preventDefau
 document.addEventListener("keydown", e => { if (st && st.varWait && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); proceedVar(); } });
 
 const NOTE_ALREADY = " (déjà joué dans ce run : résultat non recompté)";
-async function failure(san) {
+async function failure(san, note) {
   st.state = "wrong"; flash("flash-bad"); render();
   $("btnRetry").disabled = false;
   await record(0); syncTries(); saveSession();
-  setMsg("Ce n’est pas la bonne solution", `Ton coup : ${san} ✗. Tu peux réessayer ou afficher la solution.` + (st.owns ? "" : NOTE_ALREADY), "bad");
+  setMsg("Ce n’est pas la bonne solution", `Ton coup : ${san} ✗. ${note ? note + ". " : ""}Tu peux réessayer ou afficher la solution.` + (st.owns ? "" : NOTE_ALREADY), "bad");
+}
+
+/* ---------- Stockfish : un coup différent du livre mais d'évaluation équivalente ---------- */
+const uciOf = m => sqName(m.f) + sqName(m.t) + (m.pr ? m.pr.toLowerCase() : "");
+function boardToFen(b, white, ep) {
+  const rows = [];
+  for (let r = 0; r < 8; r++) {
+    let t = "", n = 0;
+    for (let c = 0; c < 8; c++) { const p = b[r * 8 + c]; if (p === ".") n++; else { if (n) { t += n; n = 0; } t += p; } }
+    rows.push(t + (n || ""));
+  }
+  return rows.join("/") + ` ${white ? "w" : "b"} - ${ep != null ? sqName(ep) : "-"} 0 1`;
+}
+const fmtEv = ev => ev.mate != null ? (ev.mate > 0 ? `mat en ${ev.mate}` : `mat subi en ${-ev.mate}`) : `${ev.cp > 0 ? "+" : ""}${(ev.cp / 100).toFixed(2)}`;
+function judgeEv(u, b, tol) {         // le coup de l'utilisateur est-il aussi bon que celui du livre ?
+  if (u.mate != null && u.mate < 0) return false;
+  if (b.mate != null && b.mate > 0) return u.mate != null && u.mate > 0 && u.mate <= b.mate;   // mat du livre : même mat ou plus rapide
+  if (u.mate != null && u.mate > 0) return true;                                               // mat là où le livre gagne « seulement »
+  if (b.cp >= 600 && u.cp >= 600) return true;                                                 // deux gains nets
+  return u.cp >= b.cp - tol;
+}
+function failureOrSF(m, san) {
+  if (!S.cfg.useStockfish || st.mode === "free") return failure(san);
+  const bm = st.useTree ? ((st.cur && (st.cur.kids.find(k => !k.bad) || st.cur.kids[0])) || {}).m || null : (st.book[st.idx] || null);
+  return sfCheck(m, san, bm);
+}
+async function sfCheck(m, san, bm) {
+  const my = st, tok = ++my.sfTok, h = my.history[my.history.length - 1];
+  const fen = boardToFen(h.b, h.w, h.ep ?? null);
+  my.state = "wait"; my.busy = true; $("btnRetry").disabled = true;
+  setMsg("Analyse Stockfish…", `Je compare ${san} avec ${bm ? "le coup du livre" : "le meilleur coup"} (${(S.cfg.sfTime / 1000).toFixed(1)} s par coup).`, "");
+  render();
+  let ev, bv;
+  try {
+    ev = await SF.analyse(fen, S.cfg.sfTime, uciOf(m));
+    bv = await SF.analyse(fen, S.cfg.sfTime, bm ? uciOf(bm) : null);
+  } catch (e) {
+    if (st !== my || my.sfTok !== tok) return;
+    my.busy = false; toast(e.message); return failure(san);
+  }
+  if (st !== my || my.sfTok !== tok) return;
+  my.busy = false;
+  const note = `Stockfish : ton coup ${fmtEv(ev)} · ${bm ? "coup du livre" : "meilleur coup"} ${fmtEv(bv)}`;
+  if (judgeEv(ev, bv, S.cfg.sfTol)) return successAlt(san, bm, h, note);
+  return failure(san, note);
+}
+async function successAlt(san, bm, h, note) {
+  st.state = "done"; st.tries[st.tries.length - 1].ok = 2; flash("flash-ok"); render();
+  $("btnRetry").disabled = false;
+  const bsan = bm ? sanOf(h.b, bm, h.w) : null;
+  await record(1); if (st.owns) { const e = R().state[st.x.number]; if (e) e.alt = true; }
+  syncTries(); saveSession();
+  setMsg("✓ Valide selon Stockfish — mais différent du livre",
+    `${bsan ? "Livre : " + bsan + ". " : ""}Ton coup : ${san}. ${note}. Seul ce coup a été vérifié, pas la suite.`, "ok");
+  $("altBox").hidden = false;
 }
 async function success(partial) {
   st.state = "done"; flash("flash-ok"); render();
@@ -729,7 +823,7 @@ function retry() {
   }
   const h = st.history; let e = null;
   while (h.length > 1) { const t = h.pop(); if (t.user) { e = t; break; } }
-  if (e) { st.cursor = e.b; st.turn = e.w; st.idx = e.idx; st.last = e.last || null; if (e.cur) st.cur = e.cur; if (e.pending) st.pending = e.pending; st.ep = e.ep ?? null; setSpecial(st.special, st.ep); }
+  if (e) { st.cursor = e.b; st.turn = e.w; st.idx = e.idx; st.last = e.last || null; if (e.cur) st.cur = e.cur; if (e.pending) st.pending = e.pending; st.ep = e.ep ?? null; st.sanPath = e.sp || []; setSpecial(st.special, st.ep); }
   st.sel = null; st.mark = null; st.state = "play"; st.busy = false; render();
   setMsg(st.turn ? "Aux blancs de jouer" : "Aux noirs de jouer", "Réessaie !", "");
   $("btnRetry").disabled = true;
@@ -761,7 +855,7 @@ async function showSolution() {
   const varHtml = others.length ? `<div style="margin-top:6px">Variantes :<br>${others.map(esc).join("<br>")}</div>` : "";
   box.innerHTML = tried + (line ? `<div>Solution : ${esc(line)}</div>${varHtml}<small>${esc(hint)}</small>` : '<span style="font-family:system-ui">Aucune ligne exploitable. Voir le texte brut ci-dessous.</span>');
   if (x.raw) { $("rawBox").hidden = false; $("rawTxt").textContent = x.raw; } else $("rawBox").hidden = true;
-  st.cursor = st.board.slice(); st.turn = st.mover; st.last = null; st.sel = null; st.mark = null; st.ep = null; setSpecial(st.special, null); st.state = "solution"; st.busy = true; render();
+  st.cursor = st.board.slice(); st.turn = st.mover; st.last = null; st.sel = null; st.mark = null; st.ep = null; st.sanPath = []; setSpecial(st.special, null); st.state = "solution"; st.busy = true; render();
   let t = 300;
   (moves || []).forEach(m => { timers.push(setTimeout(() => { pushState(m); render(); }, t)); t += 850; });
   timers.push(setTimeout(() => { st.busy = false; }, t));
@@ -802,6 +896,120 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowRight") goNext(); else if (e.key === "ArrowLeft") goPrev();
 });
 
+/* ================= signalement d'un problème ================= */
+function updFlagBtn() {
+  const f = st && FLAGS[st.x.number], b = $("btnFlag");
+  b.textContent = f ? "⚑ Signalé" : "⚑ Signaler"; b.classList.toggle("flagged", !!f);
+  b.title = f ? "Signalé" + (f.note ? " : " + f.note : "") + " — clique pour retirer le signalement" : "Signaler un problème (diagramme, solution, énoncé…)";
+}
+async function saveFlags() { await DB.put("meta", { id: "flags:" + B.id, flags: FLAGS }); }
+$("btnFlag").onclick = async () => {
+  if (!st) return; const n = st.x.number;
+  if (FLAGS[n]) { delete FLAGS[n]; toast("Signalement retiré"); }
+  else {
+    const note = prompt("Qu'est-ce qui ne va pas ? (facultatif : diagramme, solution, énoncé…)", "");
+    if (note === null) return;
+    FLAGS[n] = { ts: Date.now(), note: note.trim() }; toast("Problème signalé ⚑");
+  }
+  await saveFlags(); resetCaches(); updFlagBtn(); updateInfo(); refreshStats();
+};
+function download(name, obj) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], { type: "application/json" }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+$("btnExportFlags").onclick = () => {
+  const m = byNum(), list = Object.entries(FLAGS).map(([n, f]) => { const p = m.get(+n) || {};
+    return { number: +n, note: f.note, ts: f.ts, theme: p.theme, name: p.name, fen: p.fen, solution_san: p.san }; });
+  if (!list.length) return toast("Aucun problème signalé.");
+  download(`signalements-${B.title.replace(/\W+/g, "_").slice(0, 30)}.json`, { format: "chess-trainer-flags", version: 1, bookId: B.id, bookTitle: B.title, flags: list });
+};
+
+/* ================= modifier la solution ================= */
+const startNumber = x => parseInt(x.fen.trim().split(/\s+/)[5], 10) || 1;
+function fmtLine(sans, blackFirst, number) {
+  let out = [], w = !blackFirst, n = number;
+  sans.forEach((s, i) => { if (w) out.push(`${n}.${s}`); else if (i === 0) out.push(`${n}...${s}`); else out.push(s); if (!w) n++; w = !w; });
+  return out.join(" ");
+}
+function treeLeaves(tree, blackFirst, number) {
+  const out = [];
+  (function dfs(nodes, path) { for (const nd of nodes) { const p = [...path, nd.san + (nd.bad ? "?" : "")]; if (nd.next && nd.next.length) dfs(nd.next, p); else out.push(fmtLine(p, blackFirst, number)); } })(tree, []);
+  return out;
+}
+const mainOf = tree => { const out = []; for (let n = tree.find(k => !k.bad) || tree[0]; n; n = n.next.find(k => !k.bad) || n.next[0]) out.push(n.san); return out; };
+function insertPath(tree, sans) {
+  let nodes = tree;
+  for (const sn of sans) { let k = nodes.find(n => n.san === sn); if (!k) { k = { san: sn, next: [] }; nodes.push(k); } nodes = k.next; }
+}
+const chainTree = plies => { const root = []; insertPath(root, plies); return root; };
+function parseEditText(x, text) {
+  const special = /O-O|0-0/.test(text); setSpecial(special, null);
+  const board = boardFromFen(x.fen), white0 = x.fen.split(/\s+/)[1] !== "b";
+  const tree = [], errors = [], lines = []; let count = 0;
+  text.split(/\n+/).map(l => l.trim()).filter(Boolean).forEach((line, li) => {
+    let b = board, w = white0, nodes = tree; const sans = [];
+    const toks = line.replace(/(\d+)\s*(\.\.\.|…|\.)\s*/g, " ").replace(/[()\[\]]/g, " ").split(/\s+/).filter(Boolean);
+    for (const t of toks) {
+      const bad = t.includes("?") && !t.includes("!");
+      const c = t.replace(/[!?]+/g, "").replace(/^0-0-0/, "O-O-O").replace(/^0-0/, "O-O");
+      if (/^(1-0|0-1|1\/2-1\/2|\*)$/.test(c)) break;
+      const m = moveFromSan(b, w, c);
+      if (!m) { errors.push(`Ligne ${li + 1} : « ${t} » n'est pas un coup légal à cet endroit.`); break; }
+      const sn = sanOf(b, m, w); sans.push(sn); count++;
+      let k = nodes.find(n => n.san === sn);
+      if (!k) { k = { san: sn, next: [] }; if (m.ep) k.ep = true; nodes.push(k); }
+      if (bad) k.bad = true;
+      nodes = k.next; b = applyMove(b, m); w = !w;
+    }
+  });
+  const bf = !white0, num = startNumber(x);
+  return { tree, errors, count, lines: treeLeaves(tree, bf, num) };
+}
+async function saveEdits() { await DB.put("meta", { id: "edits:" + B.id, edits: B.edits }); }
+function storeEdit(x, tree) {
+  const bf = x.fen.split(/\s+/)[1] === "b", lines = treeLeaves(tree, bf, startNumber(x));
+  const e = { tree, plies: mainOf(tree), san: lines[0] || "", lines, ts: Date.now() };
+  applyEdit(x, e); B.edits[x.number] = e; return saveEdits();
+}
+function editCheck() {
+  const r = parseEditText(st.x, $("editText").value), info = $("editInfo");
+  setSpecial(st.special, st.ep);
+  if (r.errors.length) { info.className = "bad"; info.textContent = r.errors.join(" "); }
+  else if (!r.tree.length) { info.className = "bad"; info.textContent = "Aucun coup lu."; }
+  else { info.className = "good"; info.textContent = `${r.lines.length} ligne(s), ${r.count} coup(s) valides. Ligne principale : ${r.lines[0]}`; }
+  return r;
+}
+$("btnEdit").onclick = () => {
+  if (!st) return; const x = st.x;
+  $("editText").value = (x.lines && x.lines.length ? x.lines : (x.san ? [x.san] : [])).join("\n");
+  editCheck(); $("editDlg").hidden = false;
+};
+$("editText").oninput = editCheck;
+$("editCancel").onclick = () => { $("editDlg").hidden = true; };
+$("editDlg").addEventListener("click", e => { if (e.target === $("editDlg")) $("editDlg").hidden = true; });
+$("editSave").onclick = async () => {
+  const r = editCheck(); if (r.errors.length || !r.tree.length) return;
+  const x = st.x; await storeEdit(x, r.tree); $("editDlg").hidden = true;
+  toast("Solution enregistrée dans ce navigateur"); openProblem(x, true);
+};
+$("editReset").onclick = async () => {
+  const x = st.x;
+  if (!x._orig) return toast("Cette solution n'a pas été modifiée.");
+  Object.assign(x, x._orig); x.edited = false; delete B.edits[x.number]; await saveEdits();
+  $("editDlg").hidden = true; toast("Solution d'origine rétablie"); openProblem(x, true);
+};
+$("btnAltAdd").onclick = async () => {        // ajoute le coup validé par Stockfish comme autre solution
+  if (!st) return; const x = st.x;
+  const tree = x.tree ? JSON.parse(JSON.stringify(x.tree)) : chainTree(x.plies);
+  insertPath(tree, st.sanPath);
+  await storeEdit(x, tree); $("altBox").hidden = true; toast("Coup ajouté à la solution (enregistré dans ce navigateur)");
+};
+$("btnExportEdits").onclick = () => {
+  const edits = Object.entries(B.edits).map(([n, e]) => ({ number: +n, solution_tree: e.tree, solution_plies: e.plies, solution_san: e.san, solution_lines: e.lines }));
+  if (!edits.length) return toast("Aucune solution modifiée dans cette série.");
+  download(`corrections-${B.title.replace(/\W+/g, "_").slice(0, 30)}.json`, { format: "chess-trainer-edits", version: 1, bookId: B.id, bookTitle: B.title, edits });
+};
+
 /* ================= liste des ratés / enregistrés (run en cours) ================= */
 function reviewRows() {
   const run = R(), saved = new Set(S.saved), m = byNum();
@@ -810,6 +1018,7 @@ function reviewRows() {
   if (revTab === "failed") nums = failed;
   else if (revTab === "saved") nums = [...saved];
   else if (revTab === "both") nums = [...new Set([...failed, ...saved])];
+  else if (revTab === "flagged") nums = Object.keys(FLAGS).map(Number);
   else nums = seen;
   return nums.filter(n => m.has(n)).sort((a, b) => a - b).map(n => ({ x: m.get(n), s: run.state[n], star: saved.has(n) }));
 }
@@ -820,14 +1029,15 @@ function renderReview() {
   const rows = reviewRows();
   $("revList").innerHTML = rows.length ? rows.map(({ x, s, star }) => {
     const when = s ? new Date(s.ts).toLocaleDateString("fr-FR") : "—";
-    const res = s ? (s.r ? '<span class="okm">réussi</span>' : '<span class="ko">raté</span>') : "pas encore joué dans ce run";
+    const res = s ? (s.r ? (s.alt ? '<span class="altm">réussi ≈ (autre coup validé par Stockfish)</span>' : '<span class="okm">réussi</span>') : '<span class="ko">raté</span>') : "pas encore joué dans ce run";
+    const fl = FLAGS[x.number];
     return `<div class="item" data-n="${x.number}">
-      <div class="t"><b>n° ${esc(x.number)} · ${esc(x.theme || "—")}</b>${esc(x.name || "")}
+      <div class="t"><b>n° ${esc(x.number)} · ${esc(x.theme || "—")}</b>${esc(x.name || "")}${fl ? `<span class="tag red">⚑ ${esc(fl.note || "signalé")}</span>` : ""}${x.edited ? '<span class="tag blue">solution modifiée</span>' : ""}
         <span class="muted">${res} · ${when}${s && s.t && s.t.length ? ` · essai : <span class="try">${triesHTML(s.t)}</span>` : ""}</span></div>
-      <div class="row"><button class="primary" data-act="play">Jouer</button><button data-act="star">${star ? "★" : "☆"}</button></div></div>`;
+      <div class="row"><button class="primary" data-act="play">Jouer</button><button data-act="star">${star ? "★" : "☆"}</button>${fl ? '<button data-act="unflag" title="Retirer le signalement">⚑✕</button>' : ""}</div></div>`;
   }).join("") : '<p class="muted">Rien ici pour l’instant.</p>';
   $("revNote").textContent = `${rows.length} problème(s)`;
-  $("btnReplayList").disabled = !rows.length || revTab === "seen";
+  $("btnReplayList").disabled = !rows.length || revTab === "seen" || revTab === "flagged";
 }
 $("btnReview").onclick = () => { renderReview(); $("review").hidden = false; };
 $("btnReviewClose").onclick = () => { $("review").hidden = true; };
@@ -836,7 +1046,8 @@ $("revTabs").addEventListener("click", e => { const b = e.target.closest("button
 $("revList").addEventListener("click", async e => {
   const btn = e.target.closest("button[data-act]"); if (!btn) return;
   const n = +btn.closest(".item").dataset.n;
-  if (btn.dataset.act === "play") { $("review").hidden = true; openProblem(byNum().get(n)); }
+  if (btn.dataset.act === "unflag") { delete FLAGS[n]; await saveFlags(); resetCaches(); refreshStats(); renderReview(); if (st) { updFlagBtn(); updateInfo(); } }
+  else if (btn.dataset.act === "play") { $("review").hidden = true; openProblem(byNum().get(n)); }
   else {
     const i = S.saved.indexOf(n); if (i >= 0) S.saved.splice(i, 1); else S.saved.push(n);
     refreshStats(); renderReview(); await saveSession();

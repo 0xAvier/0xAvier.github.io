@@ -86,6 +86,13 @@
       <button id="btnSave">☆ Enregistrer</button>
       <button id="btnNext" class="primary">Suivant →</button>
     </div>
+    <div class="row">
+      <button id="btnFlag" title="Signaler un problème (diagramme, solution, énoncé…)">⚑ Signaler</button>
+      <button id="btnEdit" title="Modifier la solution de ce problème">✎ Modifier la solution</button>
+    </div>
+    <div id="altBox" class="row" hidden>
+      <button id="btnAltAdd">➕ Ajouter ce coup à la solution</button>
+    </div>
     <div id="solBox" hidden></div>
     <details id="rawBox" hidden><summary>Texte brut de la solution</summary><p id="rawTxt"></p></details>
     <a class="lichess" id="lichess" target="_blank" rel="noopener">♞ Ouvrir dans Lichess ↗</a>
@@ -125,9 +132,31 @@
       <button data-tab="saved">Enregistrés ★</button>
       <button data-tab="both">Ratés + enregistrés</button>
       <button data-tab="seen">Tous les problèmes vus</button>
+      <button data-tab="flagged">⚑ Signalés</button>
     </div>
     <div id="revList"></div>
     <div class="row"><button id="btnReplayList" class="primary">▶ Rejouer cette liste</button><span class="muted" id="revNote"></span></div>
+    <div class="row">
+      <button id="btnExportFlags" title="Télécharge la liste des problèmes signalés (avec tes notes)">⤓ Exporter les signalements</button>
+      <button id="btnExportEdits" title="Télécharge tes corrections de solutions, à fusionner dans la série avec tools/apply_edits.py">⤓ Exporter mes corrections</button>
+    </div>
+  </div>
+</div>
+
+<div id="editDlg" class="modal" hidden>
+  <div class="modal-box">
+    <h2 style="margin-top:0">Modifier la solution</h2>
+    <p class="muted" style="margin-top:-6px">Une ligne par variante, en notation algébrique depuis la position du diagramme
+      (ex. <code>1.Rxg5 fxg5 2.Be5</code>). La première ligne est la solution principale ; les autres sont des variantes.
+      Roque : <code>O-O</code> / <code>O-O-O</code>.</p>
+    <textarea id="editText" rows="7" spellcheck="false"></textarea>
+    <div id="editInfo" class="muted" style="margin:6px 0"></div>
+    <div class="row">
+      <button id="editSave" class="primary">Enregistrer</button>
+      <button id="editReset">↺ Rétablir la solution d'origine</button>
+      <button id="editCancel">Annuler</button>
+    </div>
+    <p class="muted">Enregistré dans ce navigateur pour toute la série. « Exporter mes corrections » (liste Ratés / enregistrés) permet de les reporter dans le fichier de la série.</p>
   </div>
 </div>
 
@@ -153,6 +182,7 @@
 <div id="toast" hidden></div>
 <script src="js/engine.js"></script>
 <script src="js/db.js"></script>
+<script src="js/sf.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

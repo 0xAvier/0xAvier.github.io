@@ -60,3 +60,11 @@ python parse_epub.py LIVRE.epub -o all_problems_club_players.json
 - `piece_model_epub.joblib` : classifieur des 64 cases des diagrammes de ce livre.
 - `all_problems_club_players.json` : résultat (mêmes champs que le livre 1 ; `name` = légende du diagramme, `theme` = chapitre).
 Le trait vient du petit carré sous le diagramme (creux = blancs) et est confirmé par la notation de la solution ; le numéro de coup réel du livre est reporté dans le FEN.
+
+
+## Promotions et coups réfutés
+- La **pièce de promotion** est lue dans le texte (symbole collé à la case : `h8♕`, ou isolé : `h8 ♖`) puis vérifiée par la suite de la ligne ;
+  sans symbole, la dame est supposée. Ex. problème 675 : `1.h8=R` (et `1.h8=Q?` = pat, ligne réfutée).
+- Un coup annoté **« ? » ou « ?? »** (sans « ! ») dans le livre reçoit `"bad": true` dans `solution_tree` : c'est une réfutation, jamais une
+  solution. À chaque nœud ces coups sont rangés après les autres, donc la ligne principale n'en part jamais ; dans `solution_lines` ils sont suivis de « ? ».
+- `alt` : autres coups acceptés quand le symbole de pièce du PDF est indécidable (livre 1).

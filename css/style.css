@@ -105,3 +105,13 @@ label.block input[type=text]{width:100%}
 #varNote .vs{font-size:calc(var(--bw) / 8 * .26);opacity:.9}
 
 details.incl{margin-top:4px} details.incl>summary{cursor:pointer}
+
+/* signalement, édition, Stockfish */
+#editText{width:100%;font:13px ui-monospace,Menlo,Consolas,monospace;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px}
+#editInfo.bad{color:var(--bad)} #editInfo.good{color:var(--ok)}
+button.flagged{border-color:var(--bad);color:var(--bad)}
+.try .altm{color:var(--accent)} .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;background:var(--bg);border:1px solid var(--border);margin-left:6px}
+.tag.red{border-color:var(--bad);color:var(--bad)} .tag.blue{border-color:var(--accent);color:var(--accent)}
+details.sf{margin-top:2px} details.sf>summary{cursor:pointer;color:var(--muted)}
+
+.altm{color:var(--accent)}

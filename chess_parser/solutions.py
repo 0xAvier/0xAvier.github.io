@@ -172,7 +172,8 @@ def analyse(tx):
     elif re.fullmatch(r"[a-h]", pre_core) and cap: pawnish = True; pawn_file = pre_core
     return dict(sq=sq_index(m.group(0)), cap=cap, pawnish=pawnish, pawn_file=pawn_file,
                 glyph=pre_core, chk="+" in post or "+" in pre, mate="#" in post,
-                promo=bool(re.sub(r"[+#!?]", "", post)) )
+                promo=bool(re.sub(r"[+#!?]", "", post)), promo_glyph=re.sub(r"[+#!?]+", "", post).strip(),
+                bad=("?" in post and "!" not in post))
 
 def _candidates_exact(b, white, a, glyphmap=None):
     ms = [m for m in legal(b, white) if m[1] == a["sq"]]
@@ -187,12 +188,13 @@ def _candidates_exact(b, white, a, glyphmap=None):
     if a["cap"]: c = [m for m in c if b[m[1]] != "."] or c
     if a["mate"]: c = [m for m in c if is_mate(apply(b, m), not white) and gives_check(b, m, white)]
     elif a["chk"]: c = [m for m in c if gives_check(b, m, white)]
-    # promotion : on retient la dame par défaut, sauf indication
+    # promotion : pièce décodée à partir du symbole ; symbole présent mais illisible -> on garde tous les choix
+    # (échec / mat / suite de la ligne trancheront) ; aucun symbole -> dame par défaut
     promos = [m for m in c if m[2]]
     if promos:
-        keep = [m for m in c if not m[2] or m[2] == "Q"]
-        if a["mate"] or a["chk"]: pass
-        c = keep
+        pp = a.get("promo_piece")
+        if pp: c = [m for m in c if m[2] == pp] or c
+        elif not a["promo"]: c = [m for m in c if not m[2] or m[2] == "Q"]
     return c
 
 def candidates(b, white, a, glyphmap=None):
@@ -262,6 +264,33 @@ def split_groups(text):
     parts.append(("v", buf, opener) if depth > 0 else ("t", buf, None))
     return parts
 
+PROMO_END = re.compile(r"^(?:[a-h]x)?[a-h][18][+#!?]*$")
+
+def join_promo_glyphs(toks):
+    """« h8 1"\\ » : symbole de la pièce de promotion isolé après un coup de pion en dernière rangée."""
+    out, i = [], 0
+    while i < len(toks):
+        mk, tx = toks[i]
+        nxt = toks[i + 1] if i + 1 < len(toks) else None
+        if (not tx.startswith("\0") and PROMO_END.match(tx) and nxt and nxt[0] is None and not nxt[1].startswith("\0")
+                and len(nxt[1]) <= 6 and not SQ.search(nxt[1]) and nxt[1].lower() not in STOP
+                and not re.fullmatch(r"[A-Za-z]{4,}", nxt[1]) and not re.fullmatch(r"[\W_]*", nxt[1])):
+            after = toks[i + 2] if i + 2 < len(toks) else None
+            if not (after and after[0] is None and re.match(r"^[a-h]x?[a-h]?[1-8]", after[1])):   # sinon : symbole du coup suivant
+                out.append((mk, tx + nxt[1])); i += 2; continue
+        out.append((mk, tx)); i += 1
+    return out
+
+def _decode_promo(g, glyphmap):
+    """Pièce de promotion d'après le symbole (lettre explicite, symbole déjà appris, ou le plus proche connu)."""
+    g = (g or "").lstrip("=").strip()
+    if not g: return None
+    if re.fullmatch(r"[QRBN]", g): return g
+    if g in glyphmap: return glyphmap[g]
+    import difflib
+    close = difflib.get_close_matches(g, list(glyphmap), n=1, cutoff=0.7)
+    return glyphmap[close[0]] if close else None
+
 def _build_tokens(text):
     """Jetons de la ligne principale ; chaque groupe [..] devient une sentinelle '\\0V<i>'."""
     toks, groups = [], []
@@ -269,7 +298,7 @@ def _build_tokens(text):
         if kind == "t": toks += tokens(content)
         else:
             groups.append((content, opener)); toks.append((None, f"\0V{len(groups) - 1}"))
-    return merge_glyphs(toks), groups
+    return join_promo_glyphs(merge_glyphs(toks)), groups
 
 def _run(b0, white0, toks, glyphmap, prev_ok0=False):
     """Résout la suite de coups ; renvoie ([(san, pièce, glyphe, unique, index_jeton)], arrêt)."""
@@ -278,11 +307,12 @@ def _run(b0, white0, toks, glyphmap, prev_ok0=False):
             mk, tx = toks[i]
             if tx.startswith("\0"): i += 1; continue        # groupe entre crochets : traité à part
             a = analyse(tx)
+            if a is not None and a["promo"]: a["promo_piece"] = _decode_promo(a["promo_glyph"], glyphmap)
             if a is None:
                 fb = fallback(b, white, tx) if (mk is not None or prev_ok) else None
                 if fb is None: prev_ok = False; i += 1; continue
                 rest, stop = go(i + 1, apply(b, fb), not white, True)
-                return [(san(b, fb, white), b[fb[0]].upper(), "", True, i, [])] + rest, stop
+                return [(san(b, fb, white), b[fb[0]].upper(), "", True, i, [], False)] + rest, stop
             if mk is None and not prev_ok: i += 1; continue
             c = candidates(b, white, a)
             if not c:
@@ -303,7 +333,7 @@ def _run(b0, white0, toks, glyphmap, prev_ok0=False):
             # coup unique, ou départagé par le glyphe appris, ou par la suite de la ligne (les autres pièces ne mènent nulle part)
             uniq = len(c) == 1 or by_map or len(tied) == 1
             alts = [] if uniq else [san(b, r[1], white) for r in tied[1:]]
-            return [(san(b, mv, white), b[mv[0]].upper() if not a["pawnish"] else "P", a["glyph"], uniq, i, alts)] + rest, stop
+            return [(san(b, mv, white), b[mv[0]].upper() if not a["pawnish"] else "P", a["glyph"], uniq, i, alts, bool(a.get("bad")))] + rest, stop
         return [], None
     return go(0, b0, white0, prev_ok0)
 
@@ -407,29 +437,40 @@ def line_with_variations(b0, white0, text, glyphmap, first_free=False, depth=0):
     return _as_tuple(main)
 
 def build_tree(plies, alts):
-    """Arbre {san, next:[...], alt:[...]} : ligne principale d'abord, puis les variantes (ordre du livre).
+    """Arbre {san, next:[...], alt:[...], bad:true} : ligne principale d'abord, puis les variantes (ordre du livre).
     `alt` (facultatif) = autres coups réellement compatibles avec le texte quand le symbole de pièce du PDF
-    ne permet pas de trancher (ex. fou ou tour vers la même case) ; le site les accepte pour ce coup seulement."""
+    ne permet pas de trancher. `bad` = coup annoté « ? » / « ?? » dans le livre (réfutation, jamais une solution) ;
+    à chaque nœud les coups « bad » sont placés après les autres."""
     root = {"next": []}
-    def insert(pairs):
+    def insert(trip):
         node = root
-        for s_, al in pairs:
+        for s_, al, bd in trip:
             kid = next((c for c in node["next"] if c["san"] == s_), None)
             if kid is None: kid = {"san": s_, "next": []}; node["next"].append(kid)
             if al and not kid.get("alt"): kid["alt"] = list(al)
+            if bd: kid["bad"] = True
             node = kid
     def walk(pl, al, prefix):
-        pairs = [(p[0], p[5] if len(p) > 5 else []) for p in pl]
-        insert(prefix + pairs)
-        for k, (pl2, al2, _) in al: walk(pl2, al2, prefix + pairs[:k])
+        trip = [(p[0], p[5] if len(p) > 5 else [], p[6] if len(p) > 6 else False) for p in pl]
+        insert(prefix + trip)
+        for k, (pl2, al2, _) in al: walk(pl2, al2, prefix + trip[:k])
     walk(plies, alts, [])
+    def order(nodes):
+        nodes.sort(key=lambda c: bool(c.get("bad")))          # tri stable
+        for c in nodes: order(c["next"])
+    order(root["next"])
     return root["next"]
+
+def main_chain(tree):
+    out, n = [], tree[0] if tree else None
+    while n: out.append(n["san"]); n = n["next"][0] if n["next"] else None
+    return out
 
 def tree_lines(tree, black_first):
     out = []
     def dfs(nodes, path):
         for n in nodes:
-            p = path + [n["san"]]
+            p = path + [n["san"] + ("?" if n.get("bad") else "")]
             if n["next"]: dfs(n["next"], p)
             else: out.append(format_line(p, black_first))
     dfs(tree, [])
@@ -508,11 +549,11 @@ def solve_all(problems, entries):
         b0 = board_from_fen(x["fen"]); w0 = x["fen"].split()[1] == "w"
         plies, alts, stop = line_with_variations(b0, w0, raw, gm)
         amb = any(not p[3] for p in plies)
-        sp = [p[0] for p in plies]
+        tree = build_tree(plies, alts) if plies else []
+        sp = main_chain(tree) if tree else [p[0] for p in plies]
         x["solution_plies"] = sp
         x["solution_san"] = format_line(sp, x["fen"].split()[1] == "b") if sp else None
         x["solution_status"] = ("unparsed" if not sp else "partial" if stop else "ambiguous" if amb else "ok")
-        tree = build_tree(plies, alts) if sp else []
         x["solution_tree"] = tree
         x["solution_lines"] = tree_lines(tree, x["fen"].split()[1] == "b") if tree else []
         x["solution_variations"] = max(0, len(x["solution_lines"]) - 1)
